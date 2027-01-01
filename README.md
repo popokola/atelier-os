@@ -2,6 +2,8 @@
 
 Atelier OS utilise Ubuntu Server 24.04 amd64, un hub SSH pour T3 Code, un TailRemote et un Sway indépendant par agent. Il est destiné à un administrateur unique et à du code de confiance. MANUEL-v2.md décrit l’ancien mode manuel.
 
+[Guide d’utilisation Atelier OS](docs/Guide-Atelier-OS.md) avec les commandes SSH, les actions TailRemote et le test du réveil audio.
+
 ## Mise à jour d’un VPS V3
 
 Sur le VPS, depuis le clone du dépôt et une fois ces changements publiés sur sa branche suivie :
