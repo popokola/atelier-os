@@ -1,6 +1,26 @@
 # Atelier OS — passation à l’agent de développement
 
-**État au 31 décembre 2026 · V3 / 0.3 · prototype de test**
+**État V4 · validation locale et intégration VPS à vérifier**
+
+La V4 remplace le statut swaybar par un panneau GTK 3 et layer-shell. Le panneau
+reste sur la session Wayland de l’hôte. Sway IPC fournit les événements et les
+fenêtres en direct. Le socket Unix de gestion graphique est distinct du socket
+du hub, vérifie l’UID de l’utilisateur atelier et ne reçoit que des opérations
+prédéfinies. Le gestionnaire accède à Docker et partage les verrous des
+conversations avec ces actions. GTK évite une session de bureau supplémentaire
+et permet de gérer les confirmations et la saisie des noms depuis TailRemote.
+Waybar aurait simplifié les modules, alors que les dialogues et contrôles
+auraient quand même demandé un composant supplémentaire.
+
+La capture de terrain montre deux Firefox ouverts. L’ancien smoke test validait
+seulement l’existence du PNG. La V4 observe les fenêtres enfants, compare les
+titres après deux saisies en parallèle et vérifie aussi la capture d’un bureau
+masqué. Le test vidéo produit du WebM muet local et distingue cette mesure de la
+lecture YouTube et des statistiques TailRemote. Le VPS n’a pas été accessible
+depuis le poste de développement et les mesures avant/après restent à réaliser.
+
+La passation V3 ci-dessous conserve le contexte et les critères d’intégration.
+Consulter le README et SHORTCUTS.md pour les commandes actuelles.
 
 Le projet s’appelle Atelier OS. Dans les sources, les commandes et les archives, il s’appelle aussi Atelier ou Atelier VPS. Il s’installe par-dessus Ubuntu Server. Aucune image ISO n’a été créée. Les sources de référence sont dans le dossier contenant ce fichier. Si tu n’as reçu que ce Markdown, demande aussi l’archive des sources avant de modifier le projet.
 
@@ -98,12 +118,12 @@ Le projet vise un utilisateur de confiance sur une machine de test. Le volume `a
 |---|---|
 | install.sh | Cible Ubuntu Server 24.04 amd64, Docker systemd/cgroup v2, Sway, Tailscale, paquet TailRemote vérifié, construction de l’image et démarrage |
 | host/atelier.service, host/main.conf, host/ready | Bureau principal 1600 × 900 par défaut et démarrage TailRemote |
-| host/nest, host/child.conf, host/bar, host/view | Bureaux imbriqués, barre, focus et plein écran |
+| host/nest, host/child.conf, host/desktop, host/view | Bureaux imbriqués, barre, focus et plein écran |
 | host/atelierpool.service, host/pool, host/agentctl | Gestionnaire, suivi des sessions, Docker, SSH et vues |
 | image/Dockerfile, image/hub, image/atelier | Image Debian, hooks et client de commande |
 | image/boot, image/browser, image/desk | Terminal tmux, Firefox, captures, pointeur et clavier |
 | image/AGENTS.md | Consignes des conteneurs manuels. Ne pas le confondre avec ce document de passation. |
-| check.py, check-pool.py | Tests locaux et simulations |
+| check.py, check-pool.py, check-desktop.py | Tests locaux et simulations |
 | smoke-pool.sh, smoke.sh | Essais V3 automatique et mode manuel, à exécuter sur le VPS de test |
 
 ## Vérifications et prochaine itération

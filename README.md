@@ -1,6 +1,45 @@
-# Atelier VPS 0.3 — une seule entrée T3 Code
+# Atelier OS V4
 
-Prototype pour VPS Ubuntu Server 24.04 amd64 vierge. Administrateur unique et code de confiance uniquement. Ce paquet remplace le parcours manuel de la V2. Pas de migration automatique des données ni des anciens conteneurs. Suivre ce fichier pour le mode automatique. MANUEL-v2.md reste disponible pour la maintenance des sessions manuelles.
+Atelier OS utilise Ubuntu Server 24.04 amd64, un hub SSH pour T3 Code, un TailRemote et un Sway indépendant par agent. Il est destiné à un administrateur unique et à du code de confiance. MANUEL-v2.md décrit l’ancien mode manuel.
+
+## Mise à jour d’un VPS V3
+
+Sur le VPS, depuis le clone du dépôt et une fois ces changements publiés sur sa branche suivie :
+
+```bash
+git pull --ff-only
+sudo bash measure.sh 30
+sudo bash update.sh
+sudo agentctl doctor
+sudo bash measure.sh 30
+```
+
+Effectuer les deux mesures avec le même nombre de bureaux, la même charge et les mêmes réglages TailRemote. Le script échantillonne les compteurs Linux, les services et le budget Docker. Le panneau affiche la RAM utilisée / disponible et le disque libre.
+
+La mise à jour construit une image pour les prochains conteneurs, sauvegarde les fichiers sous `/var/backups/atelier`, redémarre le gestionnaire et recharge Sway en place. Choisir un moment sans commandes synchrones Atelier en cours. Les conteneurs, volumes, données du hub et clés SSH sont conservés. Les images des conteneurs déjà créés, ainsi que la configuration chargée par les Sway enfants en cours, restent celles de leur démarrage. La V4 lance son navigateur diagnostiquable dans les conteneurs existants via `agentctl browser` et le client du hub. Le découplage du terminal Code et du conteneur s’applique aux nouveaux conteneurs V4.
+
+Pour revenir à la configuration sauvegardée, utiliser l’identifiant affiché par le script :
+
+```bash
+sudo ls -1 /var/backups/atelier
+sudo bash update.sh --rollback IDENTIFIANT_DE_SAUVEGARDE
+sudo agentctl status
+```
+
+## Bureau et diagnostic
+
+Le panneau gère la vue d’ensemble, les terminaux et la sélection des agents. Les aperçus sont les surfaces Sway existantes. Cliquer sur un aperçu ou sur un nom pour prendre le focus. Le clic droit sur le nom ouvre les actions, dont CPU/RAM, renommage, pause et reprise. Le dossier d’agents permet d’accéder aux bureaux arrêtés. Le symbole de fenêtre dans un titre accepte le double-clic. La maximisation conserve le panneau. Le plein écran Sway laisse les boutons Atelier accessibles en surimpression.
+
+Réduire ou fermer le cadre d’un bureau agent le masque. Suspendre gèle ses processus, reprendre les libère et arrêter termine les processus tout en conservant le conteneur. Supprimer demande une confirmation, efface le conteneur et conserve les volumes. Les raccourcis figurent dans [SHORTCUTS.md](SHORTCUTS.md).
+
+```bash
+sudo agentctl doctor
+sudo agentctl doctor beta
+sudo bash smoke-pool.sh
+sudo bash smoke-video.sh beta
+```
+
+Le test vidéo lit un clip WebM muet généré par Firefox dans le bureau. Il rapporte les images décodées et la capacité H.264 annoncée. Il permet de tester la lecture dans Firefox indépendamment de YouTube et de l’encodage réseau. Sur une page YouTube, remonter jusqu’au lecteur et relever le message ou les statistiques du lecteur. Sur un VPS américain, la latence Mac–VPS reste sensible. Comparer les images perdues du lecteur à la latence, au débit et aux pertes de TailRemote. Le test muet ne couvre pas l’acheminement du son d’un conteneur à TailRemote.
 
 ## 1. Installation initiale
 
@@ -17,12 +56,12 @@ Sur le Mac ajouter à ~/.ssh/config en adaptant la machine, le compte et la clé
 
 Depuis le Mac :
 
-    scp Atelier-VPS-v3.tar.gz tailremote.deb atelier-vps:
+    scp Atelier-VPS-v4.tar.gz tailremote.deb atelier-vps:
     ssh atelier-vps
 
 Dans SSH :
 
-    tar -xzf Atelier-VPS-v3.tar.gz
+    tar -xzf Atelier-VPS-v4.tar.gz
     mv tailremote.deb Atelier/
     cd Atelier
     python3 check.py
@@ -51,7 +90,7 @@ Dans Codex, vérifier /hooks, inspecter et approuver les commandes /usr/local/bi
 
 ## 3. Essai réel
 
-Dans deux fils Codex distincts, demander « Exécute atelier wake, puis atelier browser https://example.org et donne-moi le nom du bureau. » Les deux noms doivent différer et rester stables dans le même fil. Le préfixe apparaît dans la barre du bureau TailRemote. Cliquer pour agrandir, F9 pour revenir à la mosaïque. Dans chaque fil, vérifier que atelier run id renvoie root et que les clics restent dans la bonne page. Si aucun bureau ne démarre, contrôler /hooks, la version de Codex, l'identité de connexion et la présence de CODEX_THREAD_ID dans les commandes shell du modèle. La prise en charge par le client T3 doit être validée en situation réelle. Si le client bloque le socket, vérifier la politique d'accès au projet. Ne pas désactiver globalement les protections du client. L'outil refuse de choisir une session par défaut sans identifiant.
+Dans deux fils Codex distincts, demander « Exécute atelier wake, puis atelier browser https://example.org et donne-moi le nom du bureau. » Les deux noms doivent différer et rester stables dans le même fil. Le nom apparaît dans la barre du bureau TailRemote. Double-cliquer sur l’icône du titre pour agrandir, F9 pour revenir à la mosaïque. Dans chaque fil, vérifier que atelier run id renvoie root et que les clics restent dans la bonne page. Si aucun bureau ne démarre, contrôler /hooks, la version de Codex, l'identité de connexion et la présence de CODEX_THREAD_ID dans les commandes shell du modèle. La prise en charge par le client T3 doit être validée en situation réelle. Si le client bloque le socket, vérifier la politique d'accès au projet. Ne pas désactiver globalement les protections du client. L'outil refuse de choisir une session par défaut sans identifiant.
 
 ## Fonctionnement et limites
 

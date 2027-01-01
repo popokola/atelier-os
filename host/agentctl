@@ -1,6 +1,11 @@
 #!/usr/bin/python3
 import subprocess as sp,sys,time,os,pathlib,json,re,fcntl,shutil
 P=pathlib.Path
+HOST=P(__file__).resolve().parent
+def image():
+    result=sp.run(['docker','image','inspect','atelier:v4'],stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+    return 'atelier:v4' if result.returncode==0 else 'atelier:v3'
+
 def run(*a,read=False,check=True):
     r=sp.run(a,check=check,stdout=sp.PIPE if read else None,text=True)
     return r.stdout.strip() if read else r.returncode
@@ -21,7 +26,7 @@ def hub():
     run('docker','run','--name',n,'--label','atelier=hub','--label','atelier.role=controller',
         '--cgroup-parent=atelierpool.slice','--restart=unless-stopped','--init','-d','--pids-limit=1024',
         '--mount','type=bind,src=/run/atelier-pool,dst=/run/atelier-pool,readonly',
-        '-v','atelier-projects:/work','atelier:v3','/usr/local/bin/hub')
+        '-v','atelier-projects:/work',image(),'/usr/local/bin/hub')
 def start(k):
     if k=='hub':return hub()
     auto=bool(re.fullmatch('auto-[0-9a-f]{16}',k))
@@ -38,7 +43,6 @@ def start(k):
     if available()<1024:sys.exit('Moins de 1 Gio disponible pour démarrer')
     run('systemctl','is-active','--quiet','atelierpool.slice')
     if shutil.disk_usage('/var/lib/docker').free<3*1024**3:sys.exit('Disque presque plein')
-    if not auto:gui('/opt/atelier/host/view','all')
     user("systemctl","--user","stop",unit,check=False) if unit in user("systemctl","--user","list-units","--plain","--no-legend",unit,read=True) else None
     user('systemd-run','--user','--collect','--unit='+unit,'/opt/atelier/host/nest',k)
     try:
@@ -49,7 +53,7 @@ def start(k):
             nodes=[n for n in walk(json.loads(gui('swaymsg','-rt','get_tree',read=True))) if pid and n.get('pid')==pid and n['type']=='con']
             if len(socks)==1 and nodes:break
         else:raise RuntimeError('Bureau imbriqué indisponible. Voir journalctl --user -u '+unit)
-        gui('swaymsg','[con_id=%d] mark ag-%s, title_format "%s"'%(nodes[0]['id'],k,k))
+        gui('swaymsg','[con_id=%d] mark ag-%s, title_format "%s", move container to workspace number 1'%(nodes[0]['id'],k,k))
         if name in existing:
             src=run('docker','inspect','-f','{{range .Mounts}}{{if eq .Destination "/run/gui/screen"}}{{.Source}}{{end}}{{end}}',name,read=True)
             if src!=str(socks[0]):raise RuntimeError('Socket déplacé, vérifier '+src)
@@ -61,13 +65,42 @@ def start(k):
                 '--cgroup-parent=atelierpool.slice','--pids-limit=1024','--shm-size=1g',
                 '--label','atelier.auto='+('yes' if auto else 'no'),'--log-opt','max-size=5m','--log-opt','max-file=2','-e','SPACE='+k,
                 '--mount','type=bind,src='+str(socks[0])+',dst=/run/gui/screen,readonly',
-                '-v',('atelier-projects' if auto else name+'-work')+':/work','atelier:v3')
+                '-v',('atelier-projects' if auto else name+'-work')+':/work',image())
         time.sleep(1)
         run('docker','exec',name,'tmux','has-session','-t','code')
     except BaseException:
         user('systemctl','--user','stop',unit,check=False)
         raise
 def available():return int(re.search(r'MemAvailable:\s+(\d+)',P('/proc/meminfo').read_text())[1])//1024
+def child(k,*args,**kwargs):
+    sockets=list(P(rt,'atelier-'+k).glob('sway-ipc.*.sock'))
+    if len(sockets)!=1:raise RuntimeError('Socket IPC du bureau enfant indisponible')
+    return user('env','SWAYSOCK='+str(sockets[0]),'swaymsg','-rt',*args,**kwargs)
+
+def doctor(k):
+    if not run('docker','inspect','-f','{{.State.Running}}','atelier-'+k,read=True)=='true':
+        print('Bureau arrêté')
+        return
+    print(run('docker','inspect','-f','{{.State.Status}} image={{.Config.Image}} {{range .Mounts}}{{println .Source .Destination}}{{end}}','atelier-'+k,read=True))
+    user('journalctl','--user','-u','atelier-'+k+'.service','-n','20','--no-pager',check=False)
+    nodes=json.loads(child(k,'get_tree',read=True))
+    for node in walk(nodes):
+        if node.get('app_id'):
+            print('Fenêtre',node['app_id'], 'visible='+str(node.get('visible')),node.get('name'))
+    run('docker','exec','atelier-'+k,'bash','-c', '''
+id browser
+stat -c '%A %u:%g %n' /run/browser /run/gui/screen /run/rootgui
+runuser -u browser -- test -w /run/gui/screen && echo 'Socket accessible à browser'
+ps -C firefox-esr -o user,pid,comm
+ldconfig -p | awk '/libavcodec/ {print}'
+printenv PULSE_SERVER PIPEWIRE_REMOTE || true
+test ! -S /run/browser/pulse/native || echo 'Socket PulseAudio présent'
+tail -n 40 /run/browser/atelier-firefox.log 2>/dev/null || true
+''')
+    run('docker','exec','atelier-'+k,'bash','-ec', """set -o pipefail
+desk shot - | python3 -c 'from PIL import Image; import sys,io; im=Image.open(io.BytesIO(sys.stdin.buffer.read())); print(im.size); im.verify()'
+""")
+
 def main(op='help',k='',*a):
     global rt
     if os.getuid():sys.exit('Utiliser sudo agentctl')
@@ -84,10 +117,14 @@ def main(op='help',k='',*a):
     if op=='place' and valid(k) and len(a)==1:
         out=a[0]
         if not re.fullmatch('[a-zA-Z0-9_-]+',out) or out not in [d['name'] for d in json.loads(gui('swaymsg','-rt','get_outputs',read=True)) if d['active']]:sys.exit('Sortie inactive')
-        if not auto:gui('/opt/atelier/host/view','all')
+        gui('/opt/atelier/host/view','all')
         return gui('swaymsg','[con_mark="^ag-'+k+'$"] move container to output '+out)
+    if op=='doctor' and not k:
+        run('systemctl','is-active','docker','atelierpool.service','atelierpool.slice',check=False)
+        user('systemctl','--user','is-active','atelier.service','atelier-desktop.service','tailremote-host.service',check=False)
+        return run('docker','ps','-a','--filter','label=atelier','--format','{{.Names}} {{.Status}}')
     if op=='status':return user('tailremote','status')
-    if op=='view' and (valid(k) or k=='all'):return gui('/opt/atelier/host/view',k)
+    if op=='view' and (valid(k) or k=='all'):return gui('/opt/atelier/host/view',*(['all'] if k=='all' else ['zoom',k]))
     if not valid(k):sys.exit('agentctl list | status | view all | start/stop/view/shell/attach/browser/exec NAME [args]')
     n='atelier-'+k
     if op=='start':
@@ -109,7 +146,19 @@ def main(op='help',k='',*a):
     if op=='code':return run('docker','exec',n,'tmux','new-window','-t','code','-n','codex','-c','/work','codex')
     if op=='shell':return run('docker','exec','-it',n,'bash')
     if op=='attach':return run('docker','exec','-it',n,'tmux','attach','-t','code')
-    if op=='browser':return run('docker','exec','-d',n,'browser',*a)
+    if op=='doctor':return doctor(k)
+    if op=='windows':return print(child(k,'get_tree',read=True))
+    if op=='terminal':
+        config=HOST/'terminal.ini'
+        return run('docker','exec','-d','-e','XDG_RUNTIME_DIR=/run/rootgui',n,'bash','-ec',
+                   'umask 077; printf "%s" "$1" > /run/rootgui/atelier-terminal.ini; '
+                   'exec foot -c /run/rootgui/atelier-terminal.ini -a atelier-terminal -T "Terminal agent" bash',
+                   'terminal',config.read_text())
+    if op=='browser':
+        if len(a)>1 or (a and a[0].startswith('-')):sys.exit('Une URL attendue')
+        script=HOST/'browser'
+        if not script.exists():return run('docker','exec','-d',n,'browser',*a)
+        return run('docker','exec','-d',n,'bash','-c',script.read_text(),'browser',*a)
     if op=='exec' and a:return run('docker','exec',n,*a)
     sys.exit('Commande inconnue')
 if __name__=='__main__':sys.exit(main(*sys.argv[1:]))

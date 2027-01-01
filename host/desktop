@@ -1,0 +1,435 @@
+#!/usr/bin/python3
+"""Atelier's Wayland panel. The compositor owns all live previews."""
+import concurrent.futures
+import datetime
+import json
+import os
+import pathlib
+import runpy
+import socket
+import subprocess
+import threading
+
+import gi
+gi.require_version('Gtk', '3.0')
+gi.require_version('GtkLayerShell', '0.1')
+from gi.repository import Gdk, GLib, Pango, Gtk, GtkLayerShell as Layer
+
+HOST = pathlib.Path(__file__).resolve().parent
+WM = runpy.run_path(str(HOST / 'view'))
+STATUS = {'running': 'En cours', 'paused': 'Suspendu', 'exited': 'Arrêté',
+          'created': 'Créé', 'restarting': 'Redémarrage'}
+COLORS = {'running': '#70dfbb', 'paused': '#f5cb78'}
+
+CSS = b"""
+window.panel { background: #181e22; color: #e6edf0; }
+.panel box { padding: 3px 6px; }
+.panel button { background: #222b30; border: 1px solid #354248;
+                border-radius: 6px; color: #e6edf0; padding: 2px 6px; min-height: 23px; }
+.panel button:hover, .panel button.active { background: #274c43; border-color: #57aa92; }
+window.decoration, .decoration button { background: #282d32; color: #e6edf0; }
+.decoration button { border: 0; border-radius: 0; padding: 0; min-height: 0; min-width: 24px; }
+.decoration button:hover { background: #3e7668; }
+.logo { color: #70dfbb; font-weight: bold; }
+"""
+
+
+def request(payload):
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(100)
+        conn.connect('/run/atelier-desktop/control')
+        conn.sendall(json.dumps(payload).encode() + b'\n')
+        with conn.makefile('rb') as stream:
+            reply = json.load(stream)
+    if 'error' in reply:
+        raise RuntimeError(reply['error'])
+    return reply['result']
+
+
+def layer_window(name, monitor=None):
+    win = Gtk.Window()
+    win.get_style_context().add_class(name)
+    Layer.init_for_window(win)
+    Layer.set_namespace(win, 'atelier-' + name)
+    Layer.set_layer(win, Layer.Layer.OVERLAY)
+    if monitor:
+        Layer.set_monitor(win, monitor)
+    return win
+
+
+def button(icon, hint, callback, text=None):
+    widget = Gtk.Button(label=text) if text else Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.MENU)
+    widget.set_tooltip_text(hint)
+    widget.connect('clicked', lambda *_: callback())
+    return widget
+
+
+class Desktop:
+    def __init__(self):
+        self.stats_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        self.action_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        self.data = {'agents': [], 'host': {}}
+        self.decorations = {}
+        self.titles = {}
+        self.pending = False
+        self.future = None
+        self.menu = None
+        self.panel = layer_window('panel')
+        for edge in (Layer.Edge.TOP, Layer.Edge.LEFT, Layer.Edge.RIGHT):
+            Layer.set_anchor(self.panel, edge, True)
+        Layer.auto_exclusive_zone_enable(self.panel)
+        row = Gtk.Box(spacing=8)
+        self.panel.add(row)
+        logo = Gtk.Label(label='Atelier OS')
+        logo.get_style_context().add_class('logo')
+        row.pack_start(logo, False, False, 0)
+        for icon, hint, action in (
+            ('view-grid-symbolic', 'Vue d’ensemble', lambda: self.wm('overview')),
+            ('utilities-terminal-symbolic', 'Nouveau terminal Ubuntu', self.terminal),
+            ('list-add-symbolic', 'Nouveau bureau agent', self.create),
+            ('view-restore-symbolic', 'Retour à la mosaïque', lambda: self.wm('all')),
+        ):
+            row.pack_start(button(icon, hint, action), False, False, 0)
+        self.agents = Gtk.Box(spacing=4, halign=Gtk.Align.CENTER)
+        row.pack_start(self.agents, True, True, 0)
+        self.stats = Gtk.Label(label='Ressources en attente')
+        self.stats.set_ellipsize(Pango.EllipsizeMode.END)
+        row.pack_start(self.stats, False, False, 0)
+        self.settings = button('emblem-system-symbolic', 'Paramètres et fenêtres', self.show_settings)
+        row.pack_start(self.settings, False, False, 0)
+        self.panel.show_all()
+        threading.Thread(target=self.events, daemon=True).start()
+        GLib.timeout_add_seconds(5, self.tick)
+        self.tick()
+        self.refresh()
+        address = os.environ.get('NOTIFY_SOCKET')
+        if address:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
+                notify.sendto(b'READY=1', '\0' + address[1:] if address.startswith('@') else address)
+
+    def events(self):
+        with subprocess.Popen(['swaymsg', '-mrt', 'subscribe', '["window","workspace","output","shutdown"]'],
+                              stdout=subprocess.PIPE, text=True) as process:
+            for _ in process.stdout:
+                GLib.idle_add(self.schedule)
+        GLib.idle_add(Gtk.main_quit)
+
+    def schedule(self):
+        if not self.pending:
+            self.pending = True
+            GLib.timeout_add(100, self.refresh)
+
+    def wm(self, op, arg=None):
+        try:
+            WM['action'](op, arg)
+        except (RuntimeError, subprocess.SubprocessError) as error:
+            print(error, flush=True)
+        self.schedule()
+
+    def terminal(self):
+        self.wm('all')
+        subprocess.Popen(['foot', '-c', str(HOST / 'terminal.ini'), '-a', 'atelier-terminal',
+                          '-T', 'Terminal Ubuntu'])
+
+    def dialog(self, title, initial=None, text=None, confirm=False):
+        self.wm('unzoom')
+        dialog = Gtk.Dialog(title=title)
+        dialog.set_default_size(360, -1)
+        dialog.set_border_width(12)
+        dialog.add_button('Annuler' if initial is not None or confirm else 'Fermer', Gtk.ResponseType.CANCEL)
+        content = dialog.get_content_area()
+        if text:
+            label = Gtk.Label(label=text, wrap=True, xalign=0)
+            content.pack_start(label, True, True, 12)
+        entry = None
+        if initial is not None:
+            entry = Gtk.Entry(text=initial, max_length=48, activates_default=True)
+            content.pack_start(entry, False, False, 12)
+        if entry is not None or confirm:
+            dialog.add_button('Supprimer' if confirm else 'Valider', Gtk.ResponseType.OK)
+            dialog.set_default_response(Gtk.ResponseType.CANCEL if confirm else Gtk.ResponseType.OK)
+        dialog.show_all()
+        result = dialog.run()
+        value = (entry.get_text() if entry else True) if result == Gtk.ResponseType.OK else None
+        dialog.destroy()
+        return value
+
+    def send(self, op, done=None, **fields):
+        future = self.action_executor.submit(request, dict(op=op, **fields))
+        def finish():
+            try:
+                result = future.result()
+                if done:
+                    done(result)
+            except (OSError, RuntimeError, ValueError) as error:
+                self.dialog('Action impossible', text=str(error))
+            self.tick()
+        future.add_done_callback(lambda _: GLib.idle_add(finish))
+
+    def create(self):
+        name = self.dialog('Nouveau bureau agent', initial='')
+        if name:
+            self.send('create', done=lambda key: self.wm('show', key), name=name)
+
+    def tick(self):
+        if self.future is None:
+            self.future = self.stats_executor.submit(request, {'op': 'list'})
+            self.future.add_done_callback(lambda _: GLib.idle_add(self.show_stats))
+        return True
+
+    def show_stats(self):
+        try:
+            data = self.future.result()
+        except (OSError, RuntimeError, ValueError):
+            self.stats.set_text('Gestionnaire indisponible')
+        else:
+            previous = self.data
+            self.data = data
+            host = data['host']
+            cpu = '—' if host['cpu'] is None else f"{host['cpu']:.0f} %"
+            used, free = host['used']/1048576, host['available']/1048576
+            disk = host['disk_free']/1073741824
+            active = sum(row['status'] == 'running' for row in data['agents'])
+            clock = datetime.datetime.now().strftime('%H:%M')
+            self.stats.set_text(f'CPU {cpu}   RAM {used:.1f} / {free:.1f} Gio   Disque {disk:.0f} Gio   {active} actifs   {clock}')
+            self.stats.set_tooltip_text(f'RAM utilisée / disponible · disque libre sur {host["disk_total"]/1073741824:.0f} Gio')
+            if data['agents'] != previous['agents']:
+                self.schedule()
+        finally:
+            self.future = None
+
+    def title_menu(self, anchor, node):
+        key = WM['agent'](node)
+        agent = next((row for row in self.data['agents'] if row['key'] == key), None)
+        if agent:
+            self.agent_menu(anchor, agent)
+            return
+        identifier = str(node['id'])
+        def rename():
+            title = self.dialog('Renommer la fenêtre', initial=node.get('name') or '')
+            if title:
+                WM['target'](node, 'title_format ' + WM['quote'](title))
+        self.popup(anchor, [
+            ('Afficher', lambda: self.wm('show', identifier)),
+            ('Renommer', rename),
+            ('Flottant / mosaïque', lambda: self.wm('float', identifier)),
+            ('Réduire', lambda: self.wm('hide', identifier)),
+            ('Fermer l’application', lambda: self.wm('close', identifier)),
+        ])
+
+    def popup(self, anchor, actions):
+        if self.menu:
+            self.menu.destroy()
+        menu = Gtk.Popover.new(anchor)
+        menu.set_position(Gtk.PositionType.BOTTOM)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin=6)
+        menu.add(body)
+        for title, action in actions:
+            item = Gtk.Button(label=title, relief=Gtk.ReliefStyle.NONE)
+            item.get_child().set_xalign(0)
+            item.set_sensitive(action is not None)
+            if action:
+                item.connect('clicked', self.menu_action, action)
+            body.pack_start(item, False, False, 0)
+        menu.connect('destroy', self.clear_menu)
+        self.menu = menu
+        menu.show_all()
+        menu.popup()
+
+    def menu_action(self, _, action):
+        self.menu.destroy()
+        GLib.idle_add(action)
+
+    def clear_menu(self, menu):
+        if self.menu == menu:
+            self.menu = None
+
+    def agent_menu(self, anchor, row):
+        key = row['key']
+        status = row['status']
+        def rename():
+            name = self.dialog('Renommer le bureau', initial=row['name'])
+            if name:
+                self.send('rename', key=key, name=name)
+        def delete():
+            if self.dialog('Supprimer le bureau ?', confirm=True, text=(
+                f"Supprimer définitivement le conteneur « {row['name']} », ses paquets et son profil Firefox ? "
+                "Les volumes et fichiers de projet sont conservés."
+            )):
+                self.send('delete', key=key, confirm=key)
+        def job(op):
+            return lambda: self.send(op, key=key)
+        live = status in ('running', 'paused')
+        self.popup(anchor, [
+            (f"{STATUS.get(status, status)} · CPU {row.get('cpu','—')} · RAM {row.get('ram','—')}", None),
+            ('Afficher le bureau', (lambda: self.wm('show', key)) if live else None),
+            ('Maximiser', (lambda: self.wm('zoom', key)) if live else None),
+            ('Plein écran', (lambda: self.wm('fullscreen', key)) if live else None),
+            ('Masquer', (lambda: self.wm('hide', key)) if live else None),
+            ('Flottant / mosaïque', (lambda: self.wm('float', key)) if live else None),
+            ('Renommer', rename),
+            ('Ouvrir un terminal', job('terminal') if status == 'running' else None),
+            ('Ouvrir Firefox', job('browser') if status == 'running' else None),
+            ('Désépingler' if row['pin'] else 'Épingler', job('pin')),
+            ('Suspendre', job('suspend') if status == 'running' else None),
+            ('Reprendre / démarrer', job('resume') if status != 'running' else None),
+            ('Arrêter proprement', job('stop') if live else None),
+            ('Redémarrer', job('restart')),
+            ('Supprimer…', delete),
+        ])
+
+    def show_settings(self):
+        self.popup(self.settings, [
+            ('Vue d’ensemble', lambda: self.wm('overview')),
+            ('Flottant / mosaïque', lambda: self.wm('float')),
+            ('Plein écran', lambda: self.wm('fullscreen')),
+            ('Maximiser / restaurer', lambda: self.wm('toggle')),
+            ('Raccourcis', lambda: self.dialog('Raccourcis', text=(HOST / 'shortcuts.conf').read_text())),
+            *[(node.get('name') or 'Fenêtre', lambda node=node: self.wm('show', str(node['id'])))
+              for node in self.nodes if node['hidden'] and not WM['agent'](node)],
+        ])
+
+    def refresh(self):
+        self.pending = False
+        try:
+            self.nodes = WM['windows'](WM['tree']())
+            self.reconcile()
+        except (RuntimeError, subprocess.SubprocessError) as error:
+            print(error, flush=True)
+
+    def reconcile(self):
+        labels = {row['key']: row for row in self.data['agents']}
+        titles = {}
+        focused = next((WM['agent'](n) for n in self.nodes if n.get('focused')), None)
+        signature = tuple((row['key'], row['name'], row['status'], row['pin']) for row in labels.values()), focused
+        if signature != getattr(self, 'signature', None):
+            self.signature = signature
+            for child in self.agents.get_children():
+                child.destroy()
+            for row in list(labels.values())[:5]:
+                status, key = row['status'], row['key']
+                name = row['name']
+                widget = button(None, name, lambda: None, '● ' + name[:12])
+                widget.connect('clicked', self.select_agent, key)
+                if key == focused:
+                    widget.get_style_context().add_class('active')
+                widget.get_child().set_markup(
+                    f"<span foreground='{COLORS.get(status, '#aab4bc')}'>●</span> " + GLib.markup_escape_text(name[:12]))
+                widget.connect('button-press-event', self.agent_right_click, key)
+                self.agents.pack_start(widget, False, False, 0)
+            directory = button('system-run-symbolic', 'Tous les agents', self.directory)
+            self.agents.pack_start(directory, False, False, 0)
+            self.directory_button = directory
+            self.agents.show_all()
+        for node in self.nodes:
+            key = WM['agent'](node)
+            if key and key in labels:
+                row = labels[key]
+                name = f"◇ {row['name'][:24]}  ·  {STATUS.get(row['status'], row['status'])}  ·  {row.get('cpu','—')} / {row.get('ram','—')}"
+                titles[node['id']] = name
+                if self.titles.get(node['id']) != name:
+                    WM['target'](node, 'title_format ' + WM['quote'](name))
+        self.titles = titles
+        self.draw_decorations()
+
+    def directory(self):
+        self.popup(self.directory_button, [
+            (row['name'] + ' · ' + STATUS.get(row['status'], row['status']),
+             lambda row=row: self.agent_menu(self.directory_button, row))
+            for row in self.data['agents']
+        ] or [('Aucun bureau', None)])
+
+    def select_agent(self, button, key):
+        row = next((row for row in self.data['agents'] if row['key'] == key), None)
+        if row and row['status'] in ('running', 'paused'):
+            self.wm('show', key)
+        elif row:
+            self.agent_menu(button, row)
+
+    def agent_right_click(self, button, event, key):
+        if event.button != 3:
+            return False
+        row = next((row for row in self.data['agents'] if row['key'] == key), None)
+        if row:
+            self.agent_menu(button, row)
+        return True
+
+    def draw_decorations(self):
+        display = Gdk.Display.get_default()
+        monitors = [display.get_monitor(i) for i in range(display.get_n_monitors())]
+        visible = [node for node in self.nodes if node.get('visible')]
+        candidates = {}
+        for node in visible:
+            height = node['deco_rect']['height']
+            rect = node['rect']
+            left, top = rect['x'] + rect['width'] - 120, rect['y'] - height
+            if height < 16 or rect['width'] < 170 or node.get('app_id') == 'atelier-desktop':
+                continue
+            if any(other['floating'] and other != node and
+                   other['rect']['x'] < left + 120 and other['rect']['x'] + other['rect']['width'] > left and
+                   other['rect']['y'] - other['deco_rect']['height'] < top + height and
+                   other['rect']['y'] + other['rect']['height'] > top for other in visible):
+                continue
+            for monitor in monitors:
+                geo = monitor.get_geometry()
+                if geo.x <= left < geo.x + geo.width and geo.y <= top < geo.y + geo.height:
+                    candidates[node['id']] = (node, monitor, left - geo.x, top - geo.y, height)
+                    break
+        for identifier in self.decorations.keys() - candidates.keys():
+            self.decorations.pop(identifier).destroy()
+        for identifier, (node, monitor, x, y, height) in candidates.items():
+            win = self.decorations.get(identifier)
+            if win is None:
+                win = layer_window('decoration', monitor)
+                Layer.set_exclusive_zone(win, -1)
+                Layer.set_anchor(win, Layer.Edge.TOP, True)
+                Layer.set_anchor(win, Layer.Edge.LEFT, True)
+                row = Gtk.Box()
+                win.add(row)
+                menu = Gtk.Button.new_from_icon_name('open-menu-symbolic', Gtk.IconSize.MENU)
+                handle = Gtk.EventBox()
+                handle.add(Gtk.Image.new_from_icon_name(
+                    'computer-symbolic' if WM['agent'](node) else 'utilities-terminal-symbolic',
+                    Gtk.IconSize.MENU))
+                handle.set_size_request(22, -1)
+                handle.set_tooltip_text('Double-cliquer pour maximiser ou restaurer')
+                handle.connect('button-press-event', self.title_press, identifier)
+                row.pack_start(handle, False, False, 0)
+                menu.connect('clicked', self.open_title, identifier)
+                row.pack_start(menu, False, False, 0)
+                for icon, caption, op in (
+                    ('window-minimize-symbolic', 'Réduire', 'hide'),
+                    ('window-maximize-symbolic', 'Maximiser / restaurer', 'toggle'),
+                    ('window-close-symbolic', 'Masquer le bureau' if WM['agent'](node) else 'Fermer', 'close'),
+                ):
+                    row.pack_start(button(icon, caption, lambda op=op, key=str(identifier): self.wm(op, key)), False, False, 0)
+                self.decorations[identifier] = win
+            Layer.set_monitor(win, monitor)
+            Layer.set_margin(win, Layer.Edge.LEFT, x)
+            Layer.set_margin(win, Layer.Edge.TOP, y)
+            win.set_size_request(118, height)
+            win.show_all()
+
+    def title_press(self, _, event, identifier):
+        if event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS and event.button == 1:
+            if self.menu:
+                self.menu.destroy()
+            self.wm('toggle', str(identifier))
+            return True
+        return False
+
+    def open_title(self, anchor, identifier):
+        node = next((item for item in self.nodes if item['id'] == identifier), None)
+        if node:
+            self.title_menu(anchor, node)
+
+
+if __name__ == '__main__':
+    GLib.set_prgname('atelier-desktop')
+    settings = Gtk.Settings.get_default()
+    settings.set_property('gtk-application-prefer-dark-theme', True)
+    provider = Gtk.CssProvider()
+    provider.load_from_data(CSS)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    Desktop()
+    Gtk.main()

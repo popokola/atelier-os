@@ -1,0 +1,10 @@
+[Unit]
+Description=Atelier OS desktop controls
+PartOf=atelier.service
+
+[Service]
+Type=notify
+TimeoutStartSec=20
+ExecStart=/opt/atelier/host/desktop
+Restart=on-failure
+RestartSec=3

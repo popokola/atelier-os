@@ -1,3 +1,36 @@
 #!/bin/bash
 set -eu
-exec runuser -u browser -- env HOME=/home/browser XDG_RUNTIME_DIR=/run/browser WAYLAND_DISPLAY=/run/gui/screen MOZ_ENABLE_WAYLAND=1 dbus-run-session -- firefox-esr "${1:-about:blank}"
+url=${1:-about:blank}
+[[ $# -le 1 && $url != -* ]] || { echo "browser [URL]" >&2; exit 2; }
+install -d -m700 -o browser -g browser /run/browser
+exec runuser -u browser -- env HOME=/home/browser XDG_RUNTIME_DIR=/run/browser WAYLAND_DISPLAY=/run/gui/screen MOZ_ENABLE_WAYLAND=1 bash -c '
+    umask 077
+    log=$XDG_RUNTIME_DIR/atelier-firefox.log
+    if [[ -f $log && $(stat -c %s "$log") -gt 262144 ]]; then mv -f "$log" "$log.1"; fi
+    exec >>"$log" 2>&1
+    printf "\n[%s] Démarrage Firefox\n" "$(date -Is)"
+    test -S "$WAYLAND_DISPLAY" && test -w "$WAYLAND_DISPLAY" || {
+        stat "$WAYLAND_DISPLAY"
+        echo "Socket Wayland inaccessible à browser"
+        exit 1
+    }
+    # Reuse the legacy browser session bus when updating with Firefox still open.
+    pid=$(pgrep -o -x -u "$(id -u)" firefox-esr || true)
+    if [[ -n $pid && -r /proc/$pid/environ ]]; then
+        existing=$(tr "\0" "\n" </proc/"$pid"/environ | sed -n "s/^DBUS_SESSION_BUS_ADDRESS=//p" || true)
+        if [[ -n $existing ]]; then
+            export DBUS_SESSION_BUS_ADDRESS=$existing
+            exec firefox-esr "$1"
+        fi
+    fi
+    export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/atelier-bus
+    (
+        flock -x 9
+        if ! dbus-send --bus="$DBUS_SESSION_BUS_ADDRESS" --print-reply --reply-timeout=2000 \
+                --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames >/dev/null 2>&1; then
+            rm -f "$XDG_RUNTIME_DIR/atelier-bus"
+            dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --fork 9>&-
+        fi
+    ) 9>"$XDG_RUNTIME_DIR/atelier-bus.lock"
+    exec firefox-esr "$1"
+' browser "$url"

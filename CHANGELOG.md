@@ -1,0 +1,13 @@
+# Historique
+
+## V4
+
+- Panneau GTK/Wayland, actions à la souris, titres lisibles et aperçus directs avec Sway.
+- Actions de cycle de vie séparées du masquage, avec confirmation explicite pour supprimer un conteneur.
+- Statistiques hôte et agents, noms persistants, pause Docker et gestion de l’épinglage.
+- Diagnostic Wayland, Firefox et codecs, smoke tests de saisies isolées et de lecture WebM locale.
+- Mise à jour V3 vers V4 avec sauvegarde des fichiers, restauration et conservation des conteneurs existants.
+
+## V3
+
+- Hub SSH unique pour T3 Code, bureaux Sway imbriqués par conversation et veille automatique.

@@ -1,8 +1,8 @@
 import pathlib,runpy,subprocess,json,struct,socket
 root=pathlib.Path(__file__).resolve().parent
-for f in 'host/agentctl host/bar host/view image/desk image/desktop-mcp'.split():
+for f in 'host/agentctl host/desktop host/control.py host/view image/desk image/desktop-mcp'.split():
     compile((root/f).read_text(),f,'exec')
-for f in 'install.sh smoke.sh host/nest host/ready image/boot image/browser'.split():
+for f in 'install.sh update.sh host/install-desktop host/image-revision smoke.sh smoke-pool.sh smoke-video.sh measure.sh host/nest host/ready image/boot image/browser'.split():
     subprocess.run(['bash','-n',root/f],check=True)
 m=runpy.run_path(str(root/'host/agentctl'))
 assert m['valid']('test-a') and not any(map(m['valid'],['../run','all','term','$(id)','a;b','-x','a "b"']))

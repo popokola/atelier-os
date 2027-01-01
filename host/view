@@ -1,17 +1,181 @@
 #!/usr/bin/python3
-import sys,json,subprocess,re
+"""Window actions for the parent Sway session."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+def ipc(kind):
+    return json.loads(subprocess.check_output(['swaymsg', '-rt', kind]))
+
+
 def tree():
-    return json.loads(subprocess.check_output(['swaymsg','-rt','get_tree']))
-def walk(n):
-    yield n
-    for c in n['nodes']+n.get('floating_nodes',[]): yield from walk(c)
-def cmd(s):
-    subprocess.run(['swaymsg',s],check=True,stdout=subprocess.DEVNULL)
-def names():
-    return sorted(m[3:] for n in walk(tree()) for m in n.get('marks',[]) if re.fullmatch('ag-[a-z][a-z0-9-]{0,20}',m))
-def view(k):
-    if k!='all' and k not in names(): raise SystemExit('Session inconnue')
-    for n in walk(tree()):
-        if n['type']=='con' and n.get('fullscreen_mode'):cmd('[con_id=%d] fullscreen disable'%n['id'])
-    if k!='all':cmd('[con_mark="^ag-'+k+'$"] focus, fullscreen enable')
-if __name__=='__main__':view(sys.argv[1])
+    return ipc('get_tree')
+
+
+def walk(node):
+    yield node
+    for child in node.get('nodes', []) + node.get('floating_nodes', []):
+        yield from walk(child)
+
+
+def agent(node):
+    return next((mark[3:] for mark in node.get('marks', [])
+                 if re.fullmatch(r'ag-[a-z][a-z0-9-]{0,20}', mark)), None)
+
+
+def windows(root):
+    def collect(node, hidden=False, floating=False, workspace=None):
+        if node['type'] == 'workspace':
+            workspace = node['name']
+        hidden |= node.get('name') == '__i3_scratch'
+        if node.get('app_id') or agent(node):
+            yield dict(node, hidden=hidden, floating=floating, workspace=workspace)
+        for child in node.get('nodes', []):
+            yield from collect(child, hidden, floating, workspace)
+        for child in node.get('floating_nodes', []):
+            yield from collect(child, hidden, True, workspace)
+
+    return list(collect(root))
+
+
+def cmd(commands):
+    response = subprocess.run(['swaymsg', '-r', '--', commands], capture_output=True, text=True)
+    if response.returncode:
+        raise RuntimeError(response.stdout.strip() or response.stderr.strip())
+
+
+def target(node, action):
+    cmd(f"[con_id={int(node['id'])}] {action}")
+
+
+ZOOM = 'Atelier-max'
+
+
+def restore(node):
+    marker = next((mark for mark in node['marks'] if mark.startswith('atelier-max-')), '')
+    parts = marker.split('-')
+    workspace = parts[2] if len(parts) == 4 and parts[2].isdigit() else '1'
+    operation = f'move container to workspace number {workspace}'
+    if parts[-1] == 'float':
+        operation += ', floating enable'
+    if marker:
+        operation += f', unmark {marker}'
+    target(node, operation)
+
+
+def maximize(node):
+    workspace = (None if node['hidden'] else node['workspace']) or '1'
+    origin = workspace if workspace.isdigit() else '1'
+    mode = 'float' if node['floating'] else 'tile'
+    target(node, f'mark --add atelier-max-{origin}-{mode}, floating disable, '
+                 f'move container to workspace {ZOOM}')
+    cmd(f'workspace {ZOOM}')
+    target(node, 'focus')
+
+
+def close_child(key):
+    directory = Path(os.environ['XDG_RUNTIME_DIR']) / ('atelier-' + key)
+    sockets = list(directory.glob('sway-ipc.*.sock'))
+    if len(sockets) != 1:
+        return
+    env = dict(os.environ, SWAYSOCK=str(sockets[0]))
+    child_tree = json.loads(subprocess.check_output(['swaymsg', '-rt', 'get_tree'], env=env))
+    focused = next((node for node in windows(child_tree) if node.get('focused')), None)
+    if not focused:
+        return
+    # In a V3 container the original Foot process is also the container entrypoint.
+    if focused.get('app_id') == 'foot' and (focused.get('name') or '').startswith('Code · '):
+        return
+    subprocess.run(['swaymsg', '--', f"[con_id={int(focused['id'])}] kill"], env=env, check=True)
+
+
+def action(op, arg=None):
+    nodes = windows(tree())
+    visible = [node for node in nodes if node.get('visible')]
+    focused = next((node for node in nodes if node.get('focused')), None)
+    if op in ('all', 'overview', 'unzoom'):
+        for node in nodes:
+            if node.get('fullscreen_mode'):
+                target(node, 'fullscreen disable')
+        if op == 'unzoom':
+            return
+        for node in nodes:
+            if node['workspace'] == ZOOM:
+                restore(node)
+        cmd('workspace number 1; layout splith')
+        for node in nodes:
+            if op == 'overview' and agent(node) and node['workspace'] != '1' and node['workspace'] != ZOOM:
+                target(node, 'move container to workspace current, floating disable')
+            elif node['floating'] and node.get('visible'):
+                target(node, 'floating disable')
+        return
+    if op in ('next', 'previous'):
+        if visible:
+            index = visible.index(focused) if focused in visible else (-1 if op == 'next' else 0)
+            target(visible[(index + (1 if op == 'next' else -1)) % len(visible)], 'focus')
+        return
+    node = next((n for n in nodes if str(n['id']) == arg or agent(n) == arg), None) if arg else focused
+    if node is None:
+        return
+    if op == 'close-active':
+        if agent(node):
+            close_child(agent(node))
+            return
+        op = 'close'
+    if op in ('show', 'zoom', 'toggle'):
+        for other in nodes:
+            if other.get('fullscreen_mode'):
+                target(other, 'fullscreen disable')
+        if node['workspace'] == ZOOM:
+            if op == 'toggle':
+                restore(node)
+                target(node, 'focus')
+            else:
+                target(node, 'focus')
+            return
+        for other in nodes:
+            if other['workspace'] == ZOOM:
+                restore(other)
+                target(other, 'focus')
+        if node['hidden']:
+            target(node, 'move container to workspace current, floating disable')
+        if op == 'show':
+            target(node, 'focus')
+        else:
+            maximize(node)
+    elif op in ('hide', 'close', 'terminal-close'):
+        if op == 'terminal-close' and node.get('app_id') != 'atelier-terminal':
+            return
+        if node['workspace'] == ZOOM:
+            restore(node)
+            target(node, 'focus')
+        if op == 'hide' or agent(node):
+            target(node, 'fullscreen disable, move scratchpad')
+        else:
+            target(node, 'kill')
+    elif op == 'fullscreen':
+        if node['hidden']:
+            target(node, 'move container to workspace current, floating disable')
+        target(node, 'focus, fullscreen toggle')
+    elif op == 'float':
+        target(node, 'floating toggle')
+    elif op == 'rename' and not agent(node):
+        target(node, 'title_format ' + quote(sys.argv[3]))
+
+
+def quote(label):
+    label = ''.join(c for c in label if c.isprintable())[:64].replace('%', '％')
+    label = re.sub(r'[;,"\\]', ' ', label)
+    return '"' + label.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def view(key):
+    action('all' if key == 'all' else 'zoom', None if key == 'all' else key)
+
+
+if __name__ == '__main__':
+    action(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None)
