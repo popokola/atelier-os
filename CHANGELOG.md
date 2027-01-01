@@ -1,5 +1,9 @@
 # Historique
 
+## V4, son automatique
+
+- Démarrage du relais avec chaque bureau, remise en service au réveil et installation en arrière-plan pour les bureaux existants.
+
 ## V4, panneau et menus
 
 - Fond anthracite #212121 et menus déroulants positionnés sous les commandes du panneau.

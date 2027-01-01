@@ -17,6 +17,36 @@ def walk(n):
     yield n
     for c in n['nodes']+n.get('floating_nodes',[]):yield from walk(c)
 def valid(k):return bool(re.fullmatch('[a-z][a-z0-9-]{0,20}',k)) and k not in ('all','term')
+def audio_unit(k):
+    return 'atelier-audio-'+k+'.service'
+
+def queued_audio_unit(k):
+    return 'atelier-audio-setup-'+k+'.service'
+
+def queue_audio(k):
+    script=HOST/'audio-agent.sh'
+    if not script.is_file():
+        return
+    for unit in (audio_unit(k), queued_audio_unit(k)):
+        if run('systemctl','is-active','--quiet',unit,check=False)==0:
+            return
+    # Provision pre-existing images outside the pool's desktop-start timeout.
+    return run('systemd-run','--collect','--unit='+queued_audio_unit(k),
+               '--property=Type=exec','--property=RuntimeMaxSec=180',
+               str(script),'start',k,check=False)
+
+def audio_active_desktops():
+    rows=run('docker','ps','--filter','label=atelier','--filter','status=running',
+             '--format','{{.Names}}',read=True).splitlines()
+    for name in rows:
+        k=name.removeprefix('atelier-')
+        if name.startswith('atelier-') and k!='hub' and valid(k):
+            state=run('docker','inspect','-f','{{.Config.Labels.atelier}} {{.State.Running}} {{.State.Paused}}',
+                      name,read=True,check=False)
+            if state==k+' true false':
+                queue_audio(k)
+
+
 def hub():
     n='atelier-hub'
     if n in run('docker','ps','-a','--format','{{.Names}}',read=True).splitlines():
@@ -71,6 +101,7 @@ def start(k):
     except BaseException:
         user('systemctl','--user','stop',unit,check=False)
         raise
+    queue_audio(k)
 def available():return int(re.search(r'MemAvailable:\s+(\d+)',P('/proc/meminfo').read_text())[1])//1024
 def child(k,*args,**kwargs):
     sockets=list(P(rt,'atelier-'+k).glob('sway-ipc.*.sock'))
@@ -83,6 +114,8 @@ def doctor(k):
         return
     print(run('docker','inspect','-f','{{.State.Status}} image={{.Config.Image}} {{range .Mounts}}{{println .Source .Destination}}{{end}}','atelier-'+k,read=True))
     user('journalctl','--user','-u','atelier-'+k+'.service','-n','20','--no-pager',check=False)
+    for unit in (queued_audio_unit(k),audio_unit(k)):
+        print(unit,run('systemctl','is-active',unit,read=True,check=False))
     nodes=json.loads(child(k,'get_tree',read=True))
     for node in walk(nodes):
         if node.get('app_id'):
@@ -105,6 +138,7 @@ def main(op='help',k='',*a):
     global rt
     if os.getuid():sys.exit('Utiliser sudo agentctl')
     rt='/run/user/'+run('id','-u','atelier',read=True)
+    if op=='audio' and k=='all':return audio_active_desktops()
     if op=='resources':
         return run('systemctl','show','atelierpool.slice','-p','MemoryCurrent','-p','MemoryHigh','-p','MemoryMax','-p','CPUWeight')
     if op=='list':return run('docker','ps','-a','--filter','label=atelier','--format','{{.Names}}  {{.Status}}')
@@ -130,6 +164,10 @@ def main(op='help',k='',*a):
     if op=='start':
         lock=open('/run/atelier.lock','w');fcntl.flock(lock,fcntl.LOCK_EX);return start(k)
     if run('docker','inspect','-f','{{.Config.Labels.atelier}}',n,read=True)!=k:sys.exit('Session inconnue')
+    if op=='audio' and k!='hub':
+        state=run('docker','inspect','-f','{{.State.Running}} {{.State.Paused}}',n,read=True)
+        if state!='true false':sys.exit('Le bureau doit être actif et repris')
+        return queue_audio(k)
     if op=='ssh':
         if len(a)!=1:sys.exit('agentctl ssh NOM "ssh-ed25519 AAAA..."')
         fields=a[0].split()
@@ -141,6 +179,9 @@ def main(op='help',k='',*a):
         print(f'Host atelier-{k}\n    HostName {ip}\n    HostKeyAlias atelier-{k}\n    User root\n    ProxyJump atelier-vps\n    IdentityFile ~/.ssh/atelier_agent\n    IdentitiesOnly yes\n    ForwardAgent no')
         return
     if op=='stop':
+        for unit in (queued_audio_unit(k),audio_unit(k)):
+            if run('systemctl','is-active','--quiet',unit,check=False)==0:
+                run('systemctl','stop',unit,check=False)
         run('docker','stop','-t','8',n)
         return user('systemctl','--user','stop',n+'.service',check=False)
     if op=='code':return run('docker','exec',n,'tmux','new-window','-t','code','-n','codex','-c','/work','codex')
@@ -158,7 +199,10 @@ def main(op='help',k='',*a):
         if len(a)>1 or (a and a[0].startswith('-')):sys.exit('Une URL attendue')
         script=HOST/'browser'
         if not script.exists():return run('docker','exec','-d',n,'browser',*a)
-        return run('docker','exec','-d',n,'bash','-c',script.read_text(),'browser',*a)
+        queue_audio(k)
+        wait='yes' if run('systemctl','is-active','--quiet',queued_audio_unit(k),check=False)==0 else 'no'
+        return run('docker','exec','-d','-e','ATELIER_WAIT_FOR_AUDIO='+wait,
+                   n,'bash','-c',script.read_text(),'browser',*a)
     if op=='exec' and a:return run('docker','exec',n,*a)
     sys.exit('Commande inconnue')
 if __name__=='__main__':sys.exit(main(*sys.argv[1:]))

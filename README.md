@@ -43,28 +43,31 @@ Le test vidéo lit deux mires muettes embarquées, AV1/WebM et H.264/MP4. Il rap
 
 ### Son dans TailRemote
 
-Le navigateur d’un conteneur ne dispose pas automatiquement de la sortie audio
-de l’hôte. Le relais optionnel prend la sortie d’un seul bureau et l’envoie à
-PipeWire avec un flux PCM unidirectionnel. Chaque bureau conserve son propre
-serveur PulseAudio privé et aucun socket audio de l’hôte n’est monté.
+Chaque bureau démarre automatiquement son serveur PulseAudio privé et son
+relais vers PipeWire. Le relais revient au réveil d’un bureau et s’arrête avec
+son conteneur. Les nouveaux conteneurs ont déjà les dépendances. Pour les
+anciens, la première activation installe les paquets nécessaires en arrière-plan.
+La mise à jour programme aussi cette activation pour les bureaux déjà en cours.
 
-Activer le son dans le lecteur TailRemote, puis tester d’abord le chemin hôte
-vers Mac et ensuite le chemin complet depuis le bureau choisi :
+Aucun socket audio de l’hôte n’est monté dans les conteneurs. Les relais actifs
+envoient leur sortie à la session TailRemote de l’hôte. Si plusieurs agents
+jouent simultanément, TailRemote peut transmettre leur mélange.
+
+Pour un Firefox qui était ouvert avant la mise à jour, quitter le navigateur une
+fois et le rouvrir depuis le panneau. Ensuite le démarrage du son ne demande plus
+de commande manuelle. Activer le son du lecteur TailRemote.
 
 ```bash
+sudo agentctl doctor beta
 sudo bash audio-agent.sh test-host beta
-sudo bash audio-agent.sh start beta
 sudo bash audio-agent.sh test beta
 ```
 
-Si le test hôte est muet, vérifier le son du lecteur TailRemote et les sorties
-PipeWire, puis la version de TailRemote avant de modifier le conteneur. Si le
-test complet est audible, quitter complètement Firefox dans Beta et lancer
-`sudo bash audio-agent.sh test-browser beta`. Lancer la lecture du WAV dans
-Firefox. Ce test démarre Firefox avec le socket et la sortie PulseAudio du
-conteneur configurés explicitement. Refaire
-`start` après un arrêt du conteneur. `status` affiche le relais et les flux
-du bureau. `stop` arrête son envoi vers TailRemote.
+Le premier bip teste l’hôte vers le Mac. Le second teste le relais complet depuis
+Beta. Si le premier fonctionne mais que le second échoue, consulter
+`journalctl -u atelier-audio-setup-beta.service -u atelier-audio-beta.service --no-pager -n 40`.
+Pour tester spécifiquement Firefox, le quitter complètement, lancer
+`sudo bash audio-agent.sh test-browser beta` et cliquer sur **Jouer le bip**.
 
 ## 1. Installation initiale
 

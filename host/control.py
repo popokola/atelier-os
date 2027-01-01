@@ -144,6 +144,8 @@ def handle(pool, request):
                 status = 'exited'
             if status != 'running':
                 pool['ensure'](key)
+            elif op == 'resume':
+                command(ctl, 'audio', key)
         elif op in ('terminal', 'browser') and status == 'running':
             command(ctl, op, key)
         elif op in ('stop', 'delete'):

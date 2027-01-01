@@ -42,8 +42,11 @@ case $op in
         fi
         asdesk wpctl status
         if ! docker exec "$container" sh -c 'command -v pulseaudio && command -v parec' >/dev/null; then
-            docker exec "$container" apt-get update
-            docker exec -e DEBIAN_FRONTEND=noninteractive "$container" apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils
+            (
+                flock -w 120 8
+                docker exec "$container" apt-get update
+                docker exec -e DEBIAN_FRONTEND=noninteractive "$container" apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils
+            ) 8>/run/atelier-audio-packages.lock
         fi
         if ! pulse pactl info >/dev/null 2>&1; then
             # Load only a private Unix listener and an output for this container.

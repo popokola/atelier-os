@@ -44,7 +44,7 @@ version=$(cat /opt/atelier/.version 2>/dev/null || echo 3)
 if [[ $version == 4 && -f /etc/systemd/user/atelier-desktop.service ]] &&
    cmp -s host/atelier-desktop.service /etc/systemd/user/atelier-desktop.service; then
     identical=true
-    for path in host/{agentctl,pool,view,ready,nest,desktop,main.conf,child.conf,shortcuts.conf,control.py} image/{browser,terminal.ini}; do
+    for path in host/{agentctl,pool,view,ready,nest,desktop,main.conf,child.conf,shortcuts.conf,control.py} image/{browser,terminal.ini} audio-agent.sh; do
         if ! cmp -s "$path" "/opt/atelier/host/${path##*/}"; then identical=false; break; fi
     done
     if "$identical" && [[ $(cat /opt/atelier/.image-revision 2>/dev/null || true) == "$revision" ]] && docker image inspect atelier:v4 >/dev/null 2>&1; then
@@ -66,7 +66,7 @@ for path in "${files[@]}"; do
     if [[ -e /$path ]]; then present+=("$path"); else echo "$path" >> "$backup/absent"; fi
 done
 # Record newly introduced files explicitly so rollback restores the previous tree.
-for path in desktop control.py shortcuts.conf local.conf browser terminal.ini; do
+for path in desktop control.py shortcuts.conf local.conf browser terminal.ini audio-agent.sh; do
     [[ -e /opt/atelier/host/$path ]] || echo "opt/atelier/host/$path" >> "$backup/absent"
 done
 tar -cf "$backup/config.tar" -C / "${present[@]}"
@@ -85,4 +85,6 @@ systemctl is-active --quiet atelierpool.service
 printf '%s\n' "$revision" > /opt/atelier/.image-revision
 printf '4\n' > /opt/atelier/.version
 trap - ERR
+# Leave running desktops in place and schedule legacy audio provisioning.
+agentctl audio all || echo 'Le démarrage du son sera retenté à la prochaine ouverture de Firefox.' >&2
 echo "Atelier V4. Rollback : sudo bash update.sh --rollback ${backup##*/}"

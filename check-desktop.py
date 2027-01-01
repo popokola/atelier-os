@@ -74,3 +74,27 @@ with tempfile.TemporaryDirectory() as temp, patch.dict(pool, DB=pathlib.Path(tem
         assert not (pathlib.Path(temp) / key).exists()
 
 print('Fenêtres, masquage sûr, sélection, restauration et contrôle des actions testés en simulation')
+
+
+admin = runpy.run_path('host/agentctl')
+audio_calls = []
+def fake_audio(*args, **kwargs):
+    audio_calls.append(args)
+    return 1 if args[0] == 'systemctl' else 0
+
+with tempfile.TemporaryDirectory() as temp:
+    host = pathlib.Path(temp)
+    (host / 'audio-agent.sh').touch()
+    with patch.dict(admin['queue_audio'].__globals__, HOST=host, run=fake_audio):
+        admin['queue_audio']('beta')
+        assert audio_calls[-1] == (
+            'systemd-run', '--collect', '--unit=atelier-audio-setup-beta.service',
+            '--property=Type=exec', '--property=RuntimeMaxSec=180',
+            str(host / 'audio-agent.sh'), 'start', 'beta'
+        )
+        audio_calls.clear()
+        with patch.dict(admin['queue_audio'].__globals__, run=lambda *a, **k: audio_calls.append(a) or 0):
+            admin['queue_audio']('beta')
+        assert audio_calls == [('systemctl', 'is-active', '--quiet', 'atelier-audio-beta.service')]
+
+print('Activation audio asynchrone et non-duplication du relais testées en simulation')

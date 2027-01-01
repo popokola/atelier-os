@@ -2,7 +2,7 @@
 # Called from the repository root, after packages are present.
 set -euo pipefail
 install -d /opt/atelier/host
-install -m755 host/{agentctl,pool,view,ready,nest,desktop} image/browser /opt/atelier/host/
+install -m755 host/{agentctl,pool,view,ready,nest,desktop} image/browser audio-agent.sh /opt/atelier/host/
 install -m644 host/{main.conf,child.conf,shortcuts.conf,control.py} image/terminal.ini /opt/atelier/host/
 # Sway requires the file named by include to exist.
 [[ -f /opt/atelier/host/local.conf ]] || install -m644 /dev/null /opt/atelier/host/local.conf

@@ -22,6 +22,23 @@ for k in "$a" "$b"; do
 done
 systemctl show atelierpool.slice -p MemoryHigh -p MemoryMax -p CPUWeight
 
+await_audio(){
+    local key=$1
+    for attempt in {1..30}; do
+        if systemctl is-active --quiet "atelier-audio-$key.service" &&
+           docker exec -u browser -e HOME=/home/browser -e XDG_RUNTIME_DIR=/run/browser \
+               -e PULSE_SERVER=unix:/run/browser/pulse/native "atelier-$key" \
+               pactl get-sink-volume atelier_output >/dev/null 2>&1; then
+            return
+        fi
+        sleep 1
+    done
+    journalctl -u "atelier-audio-setup-$key.service" -u "atelier-audio-$key.service" -n 25 --no-pager
+    return 1
+}
+await_audio "$a"
+await_audio "$b"
+
 # The page title is observable through the independent child compositor.
 # Input changes it only after clicking and typing in that particular page.
 browser_test(){
@@ -89,5 +106,10 @@ desktop zoom "$a"
 desktop toggle "$a"
 [[ $(hub a run cat /tmp/owner) == a && $(hub b run cat /tmp/owner) == b ]]
 agentctl stop "$a"
+if systemctl is-active --quiet "atelier-audio-$a.service"; then
+    echo "Le relais audio a survécu à l’arrêt du bureau." >&2
+    exit 1
+fi
 [[ $(hub a wake) == "$a" && $(hub a run cat /tmp/owner) == a ]]
+await_audio "$a"
 echo "Deux navigateurs, saisies indépendantes, captures, masquage et persistance vérifiés. Les bureaux de test sont conservés."
