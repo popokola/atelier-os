@@ -14,6 +14,13 @@ exec runuser -u browser -- env HOME=/home/browser XDG_RUNTIME_DIR=/run/browser W
         echo "Socket Wayland inaccessible à browser"
         exit 1
     }
+    if [[ -S $XDG_RUNTIME_DIR/pulse/native ]] && command -v pactl >/dev/null; then
+        server=unix:$XDG_RUNTIME_DIR/pulse/native
+        if PULSE_SERVER=$server pactl get-sink-volume atelier_output >/dev/null 2>&1; then
+            export PULSE_SERVER=$server PULSE_SINK=atelier_output
+            echo "Sortie audio Firefox : $PULSE_SERVER → $PULSE_SINK"
+        fi
+    fi
     # Reuse the legacy browser session bus when updating with Firefox still open.
     pid=$(pgrep -o -x -u "$(id -u)" firefox-esr || true)
     if [[ -n $pid && -r /proc/$pid/environ ]]; then

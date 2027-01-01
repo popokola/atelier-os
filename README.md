@@ -59,7 +59,10 @@ sudo bash audio-agent.sh test beta
 
 Si le test hôte est muet, vérifier le son du lecteur TailRemote et les sorties
 PipeWire, puis la version de TailRemote avant de modifier le conteneur. Si le
-test complet est audible, quitter Firefox dans Beta et le rouvrir. Refaire
+test complet est audible, quitter complètement Firefox dans Beta et lancer
+`sudo bash audio-agent.sh test-browser beta`. Lancer la lecture du WAV dans
+Firefox. Ce test démarre Firefox avec le socket et la sortie PulseAudio du
+conteneur configurés explicitement. Refaire
 `start` après un arrêt du conteneur. `status` affiche le relais et les flux
 du bureau. `stop` arrête son envoi vers TailRemote.
 

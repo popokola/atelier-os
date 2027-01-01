@@ -1,7 +1,7 @@
 #!/bin/bash
 # Optional, per-agent playback into the Atelier host's PipeWire session.
 set -euo pipefail
-[[ $EUID = 0 && $# = 2 ]] || { echo 'Usage : sudo bash audio-agent.sh start|stop|status|test|test-host NOM_AGENT' >&2; exit 2; }
+[[ $EUID = 0 && $# = 2 ]] || { echo 'Usage : sudo bash audio-agent.sh start|stop|status|test|test-host|test-browser NOM_AGENT' >&2; exit 2; }
 op=$1
 key=$2
 [[ $key =~ ^[a-z][a-z0-9-]{0,20}$ && $key != hub ]] || { echo 'Nom de bureau invalide' >&2; exit 2; }
@@ -12,12 +12,15 @@ asdesk(){ runuser -u atelier -- env XDG_RUNTIME_DIR="/run/user/$uid" "$@"; }
 browser(){ docker exec -u browser -e HOME=/home/browser -e XDG_RUNTIME_DIR=/run/browser "$container" "$@"; }
 pulse(){ browser env PULSE_SERVER=unix:/run/browser/pulse/native "$@"; }
 tone(){
-    python3 -c 'import math, struct, sys, wave
+    python3 - "${1:-1}" <<'PYTONE'
+import math, struct, sys, wave
+frames = 48000 * int(sys.argv[1])
 with wave.open(sys.stdout.buffer, "wb") as file:
-    file.setparams((2, 2, 48000, 48000, "NONE", "not compressed"))
+    file.setparams((2, 2, 48000, frames, "NONE", "not compressed"))
     file.writeframes(b"".join(struct.pack("<hh", sample, sample) for sample in
-        (int(2800 * min(i / 800, (47999-i) / 800, 1) * math.sin(i * 2 * math.pi * 440 / 48000))
-         for i in range(48000))))'
+        (int(2800 * min(i / 800, (frames-1-i) / 800, 1) * math.sin(i * 2 * math.pi * 440 / 48000))
+         for i in range(frames))))
+PYTONE
 }
 if [[ $op == test-host ]]; then
     tone | asdesk pw-play -
@@ -66,11 +69,33 @@ case $op in
     status)
         systemctl --no-pager status "$unit" || true
         pulse pactl list short sink-inputs
+        browser bash -c '
+            pid=$(pgrep -o -x firefox-esr || true)
+            if [[ -n $pid ]]; then
+                printf "Firefox PID %s\n" "$pid"
+                tr "\0" "\n" </proc/"$pid"/environ | grep -E "^PULSE_(SERVER|SINK)=" || true
+            fi
+        '
         ;;
     test)
         systemctl is-active --quiet "$unit"
         tone | docker exec -i -u browser -e HOME=/home/browser -e XDG_RUNTIME_DIR=/run/browser \
             -e PULSE_SERVER=unix:/run/browser/pulse/native "$container" paplay --device=atelier_output
+        ;;
+    test-browser)
+        systemctl is-active --quiet "$unit"
+        script_dir=$(cd "$(dirname "$0")" && pwd)
+        # Reusing a process would retain its previous audio environment.
+        if browser pgrep -x firefox-esr >/dev/null; then
+            echo 'Quitter complètement Firefox dans ce bureau avant ce test.' >&2
+            exit 1
+        fi
+        directory=$(docker exec "$container" mktemp -d /tmp/atelier-audio.XXXXXXXX)
+        tone 4 | docker exec -i "$container" bash -ec '
+            chmod 755 "$1"; cat > "$1/bip.wav"; chmod 644 "$1/bip.wav"
+        ' audio-test "$directory"
+        docker exec -d "$container" bash -c "$(cat "$script_dir/image/browser")" browser "file://$directory/bip.wav"
+        echo 'Dans Firefox, cliquer sur Lecture dans l’onglet bip.wav.'
         ;;
     *) echo 'Action inconnue' >&2; exit 2 ;;
 esac
