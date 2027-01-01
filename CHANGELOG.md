@@ -1,5 +1,9 @@
 # Historique
 
+## V4, audio par bureau
+
+- Relais audio optionnel vers PipeWire avec tests du trajet hôte et du trajet depuis un conteneur.
+
 ## V4, première itération
 
 - Libellés visibles dans le panneau, titres de fenêtres simplifiés et mosaïque qui réaffiche les bureaux agents masqués.

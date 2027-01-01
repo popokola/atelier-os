@@ -41,6 +41,28 @@ sudo bash smoke-video.sh beta
 
 Le test vidéo lit deux mires muettes embarquées, AV1/WebM et H.264/MP4. Il rapporte pour chacune le nombre d’images décodées, les images perdues ou une erreur du lecteur. Exécuter le test dans le bureau qui pose problème et garder son onglet au premier plan. Si les deux mires s’affichent, relever le message exact du lecteur TikTok ou YouTube, puis comparer avec une capture du bureau. Si le test décode des images mais que la mire reste invisible dans TailRemote, la capture et le flux distant doivent être examinés. Le test muet ne couvre pas l’acheminement du son.
 
+### Son dans TailRemote
+
+Le navigateur d’un conteneur ne dispose pas automatiquement de la sortie audio
+de l’hôte. Le relais optionnel prend la sortie d’un seul bureau et l’envoie à
+PipeWire avec un flux PCM unidirectionnel. Chaque bureau conserve son propre
+serveur PulseAudio privé et aucun socket audio de l’hôte n’est monté.
+
+Activer le son dans le lecteur TailRemote, puis tester d’abord le chemin hôte
+vers Mac et ensuite le chemin complet depuis le bureau choisi :
+
+```bash
+sudo bash audio-agent.sh test-host beta
+sudo bash audio-agent.sh start beta
+sudo bash audio-agent.sh test beta
+```
+
+Si le test hôte est muet, vérifier le son du lecteur TailRemote et les sorties
+PipeWire, puis la version de TailRemote avant de modifier le conteneur. Si le
+test complet est audible, quitter Firefox dans Beta et le rouvrir. Refaire
+`start` après un arrêt du conteneur. `status` affiche le relais et les flux
+du bureau. `stop` arrête son envoi vers TailRemote.
+
 ## 1. Installation initiale
 
 Prendre un snapshot. Prévoir SSH avec sudo, systemd, Docker autorisé par le fournisseur, 4 vCPU, 8 Gio et 40 Go pour un essai à deux bureaux (estimation). Installer Tailscale sur le Mac et activer les certificats HTTPS du réseau privé. Télécharger le .deb Linux amd64 officiel sur https://tailremote.com/download dans le même dossier que l'archive, le nommer tailremote.deb. Relever la somme officielle SHA256SUMS.txt sur https://github.com/LewisOrton/tailremote/releases.
