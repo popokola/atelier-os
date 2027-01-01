@@ -1,0 +1,10 @@
+[Unit]
+Description=Atelier - bureau de supervision
+After=dbus.socket
+[Service]
+Environment=WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=1 XDG_CURRENT_DESKTOP=sway XDG_SESSION_TYPE=wayland
+ExecStart=/usr/bin/sway -c /opt/atelier/host/main.conf
+Restart=on-failure
+RestartSec=4
+[Install]
+WantedBy=default.target

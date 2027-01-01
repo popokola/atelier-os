@@ -1,0 +1,91 @@
+#!/usr/bin/python3 -I
+"""Local broker. Only the single trusted hub receives this Unix socket."""
+import hashlib,json,os,pathlib,re,socketserver,subprocess,threading,time
+P=pathlib.Path
+CTL='/usr/local/bin/agentctl'
+DB=P('/var/lib/atelier-pool')
+SOCK=P('/run/atelier-pool/api')
+LIMIT=8
+IDLE=1200
+STALE=7200
+locks=[threading.RLock() for _ in range(64)]
+capacity=threading.Lock()
+def name(s):
+    if not isinstance(s,str) or not re.fullmatch('[a-zA-Z0-9_-]{8,100}',s):raise ValueError('session_id invalide')
+    return 'auto-'+hashlib.sha256(s.encode()).hexdigest()[:16]
+def mutex(k):return locks[int(k[-4:],16)%len(locks)]
+def save(k,data):
+    p=DB/k
+    tmp=p.with_suffix('.tmp')
+    tmp.write_text(json.dumps(data));tmp.replace(p)
+def load(k):
+    p=DB/k
+    return json.loads(p.read_text()) if p.exists() else dict(active=False,last=0,pin=False)
+def expired(d,now):
+    return not d['pin'] and now-d['last'] >= (STALE if d['active'] else IDLE)
+def running():
+    return set(subprocess.check_output(['docker','ps','--filter','label=atelier.auto=yes','--format','{{.Names}}'],text=True).splitlines())
+def ensure(k):
+    with capacity:
+        live=running()
+        if 'atelier-'+k in live:return
+        if len(live)>=LIMIT:raise RuntimeError('Limite de bureaux atteinte')
+        subprocess.run([CTL,'start',k],check=True,stdout=subprocess.DEVNULL,timeout=85)
+def handle(q,write):
+    k=name(q['session'])
+    op=q['op'];args=q.get('args',[])
+    if not isinstance(args,list) or not all(isinstance(s,str) and '\0' not in s for s in args):raise ValueError('args')
+    if op not in ('begin','end','pin','unpin','run','browser','desk','wake'):raise ValueError('op')
+    cwd=q.get('cwd','/work')
+    if not isinstance(cwd,str) or not P(cwd).is_relative_to('/work') or '..' in P(cwd).parts:cwd='/work'
+    with mutex(k):
+        d=load(k)
+        if op in ('begin','end'):d['active']=op=='begin'
+        if op in ('pin','unpin'):d['pin']=op=='pin'
+        d['last']=time.time();save(k,d)
+        if op in ('end','pin','unpin'):return 0
+        ensure(k)
+        if op in ('begin','wake'):write((k+'\n').encode());return 0
+        cmd=['docker','exec','-w',cwd]
+        if op=='browser':cmd+=['-d']
+        cmd+=['atelier-'+k]
+        if op!='run':cmd+=[op]
+        if op=='run' and not args:raise ValueError('commande manquante')
+        try:
+            with subprocess.Popen(cmd+args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL) as p:
+                while chunk:=p.stdout.read1(65536):write(chunk)
+                return p.wait()
+        finally:d['last']=time.time();save(k,d)
+def sweep():
+    while True:
+        time.sleep(60)
+        try:
+            for n in running():
+                k=n.removeprefix('atelier-')
+                if not re.fullmatch('auto-[0-9a-f]{16}',k):continue
+                lock=mutex(k)
+                if not lock.acquire(False):continue
+                try:
+                    if (DB/k).exists() and expired(load(k),time.time()):
+                        subprocess.run([CTL,'stop',k],timeout=45,check=True)
+                finally:lock.release()
+        except Exception as e:print(e,flush=True)
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        def write(b):self.wfile.write(len(b).to_bytes(4,'big')+b)
+        try:
+            self.connection.settimeout(15)
+            q=json.loads(self.rfile.readline(131072))
+            self.connection.settimeout(None)
+            code=handle(q,write)
+        except Exception as e:
+            write((str(e)+'\n').encode());code=1
+        self.wfile.write(bytes(4)+bytes([code%256]))
+class Server(socketserver.ThreadingUnixStreamServer):
+    daemon_threads=True
+if __name__=='__main__':
+    SOCK.unlink(missing_ok=True)
+    with Server(str(SOCK),Handler) as server:
+        SOCK.chmod(0o600)
+        threading.Thread(target=sweep,daemon=True).start()
+        server.serve_forever()

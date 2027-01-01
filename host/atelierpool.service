@@ -1,0 +1,10 @@
+[Unit]
+After=docker.service atelierpool.slice
+Requires=docker.service atelierpool.slice
+[Service]
+StateDirectory=atelier-pool
+UMask=0077
+ExecStart=/opt/atelier/host/pool
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target

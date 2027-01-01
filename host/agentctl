@@ -1,0 +1,115 @@
+#!/usr/bin/python3
+import subprocess as sp,sys,time,os,pathlib,json,re,fcntl,shutil
+P=pathlib.Path
+def run(*a,read=False,check=True):
+    r=sp.run(a,check=check,stdout=sp.PIPE if read else None,text=True)
+    return r.stdout.strip() if read else r.returncode
+def user(*a,**kw):return run('runuser','-u','atelier','--','env','XDG_RUNTIME_DIR='+rt,'DBUS_SESSION_BUS_ADDRESS=unix:path='+rt+'/bus',*a,**kw)
+def env():
+    return dict(s.split('=',1) for s in user('systemctl','--user','show-environment',read=True).splitlines() if '=' in s)
+def gui(*a,**kw):return user('env','SWAYSOCK='+env()['SWAYSOCK'],*a,**kw)
+def walk(n):
+    yield n
+    for c in n['nodes']+n.get('floating_nodes',[]):yield from walk(c)
+def valid(k):return bool(re.fullmatch('[a-z][a-z0-9-]{0,20}',k)) and k not in ('all','term')
+def hub():
+    n='atelier-hub'
+    if n in run('docker','ps','-a','--format','{{.Names}}',read=True).splitlines():
+        if run('docker','inspect','-f','{{index .Config.Labels "atelier.role"}}',n,read=True)!='controller':sys.exit('Nom hub déjà utilisé')
+        if run('docker','inspect','-f','{{.State.Running}}',n,read=True)!='true':run('docker','start',n)
+        return
+    run('docker','run','--name',n,'--label','atelier=hub','--label','atelier.role=controller',
+        '--cgroup-parent=atelierpool.slice','--restart=unless-stopped','--init','-d','--pids-limit=1024',
+        '--mount','type=bind,src=/run/atelier-pool,dst=/run/atelier-pool,readonly',
+        '-v','atelier-projects:/work','atelier:v3','/usr/local/bin/hub')
+def start(k):
+    if k=='hub':return hub()
+    auto=bool(re.fullmatch('auto-[0-9a-f]{16}',k))
+
+    name='atelier-'+k
+    unit=name+'.service'
+    existing=run('docker','ps','-a','--format','{{.Names}}',read=True).splitlines()
+    if name in existing:
+        if auto and run('docker','inspect','-f','{{index .Config.Labels "atelier.auto"}}',name,read=True)!='yes':sys.exit('Nom réservé')
+        if run('docker','inspect','-f','{{.Config.Labels.atelier}}',name,read=True)!=k:sys.exit('Nom occupé')
+        if run('docker','inspect','-f','{{.State.Running}}',name,read=True)=='true':sys.exit('Déjà actif')
+    if name in existing and run('docker','inspect','-f','{{.HostConfig.CgroupParent}}',name,read=True)!='atelierpool.slice':
+        sys.exit('Ancien conteneur : utiliser un nouveau nom, voir README')
+    if available()<1024:sys.exit('Moins de 1 Gio disponible pour démarrer')
+    run('systemctl','is-active','--quiet','atelierpool.slice')
+    if shutil.disk_usage('/var/lib/docker').free<3*1024**3:sys.exit('Disque presque plein')
+    if not auto:gui('/opt/atelier/host/view','all')
+    user("systemctl","--user","stop",unit,check=False) if unit in user("systemctl","--user","list-units","--plain","--no-legend",unit,read=True) else None
+    user('systemd-run','--user','--collect','--unit='+unit,'/opt/atelier/host/nest',k)
+    try:
+        for i in range(60):
+            time.sleep(.2)
+            pid=int(user('systemctl','--user','show',unit,'-p','MainPID','--value',read=True) or 0)
+            socks=[s for s in P(rt,name).glob('wayland-*') if s.is_socket()]
+            nodes=[n for n in walk(json.loads(gui('swaymsg','-rt','get_tree',read=True))) if pid and n.get('pid')==pid and n['type']=='con']
+            if len(socks)==1 and nodes:break
+        else:raise RuntimeError('Bureau imbriqué indisponible. Voir journalctl --user -u '+unit)
+        gui('swaymsg','[con_id=%d] mark ag-%s, title_format "%s"'%(nodes[0]['id'],k,k))
+        if name in existing:
+            src=run('docker','inspect','-f','{{range .Mounts}}{{if eq .Destination "/run/gui/screen"}}{{.Source}}{{end}}{{end}}',name,read=True)
+            if src!=str(socks[0]):raise RuntimeError('Socket déplacé, vérifier '+src)
+            run('docker','start',name)
+        else:
+            if name not in run('docker','network','ls','--format','{{.Name}}',read=True).splitlines():run('docker','network','create','--label','atelier='+k,name)
+            elif run('docker','network','inspect','-f','{{.Labels.atelier}}',name,read=True)!=k:sys.exit('Réseau occupé')
+            run('docker','run','--init','-d','--name',name,'--label','atelier='+k,'--network',name,
+                '--cgroup-parent=atelierpool.slice','--pids-limit=1024','--shm-size=1g',
+                '--label','atelier.auto='+('yes' if auto else 'no'),'--log-opt','max-size=5m','--log-opt','max-file=2','-e','SPACE='+k,
+                '--mount','type=bind,src='+str(socks[0])+',dst=/run/gui/screen,readonly',
+                '-v',('atelier-projects' if auto else name+'-work')+':/work','atelier:v3')
+        time.sleep(1)
+        run('docker','exec',name,'tmux','has-session','-t','code')
+    except BaseException:
+        user('systemctl','--user','stop',unit,check=False)
+        raise
+def available():return int(re.search(r'MemAvailable:\s+(\d+)',P('/proc/meminfo').read_text())[1])//1024
+def main(op='help',k='',*a):
+    global rt
+    if os.getuid():sys.exit('Utiliser sudo agentctl')
+    rt='/run/user/'+run('id','-u','atelier',read=True)
+    if op=='resources':
+        return run('systemctl','show','atelierpool.slice','-p','MemoryCurrent','-p','MemoryHigh','-p','MemoryMax','-p','CPUWeight')
+    if op=='list':return run('docker','ps','-a','--filter','label=atelier','--format','{{.Names}}  {{.Status}}')
+    if op=='outputs':
+        for d in json.loads(gui('swaymsg','-rt','get_outputs',read=True)):
+            print(d['name'],d.get('active'),d['rect'])
+        return
+    if op=='display-add':
+        return user('env','WAYLAND_DISPLAY='+env()['WAYLAND_DISPLAY'],'SWAYSOCK='+env()['SWAYSOCK'],'tailremote','display','add','--width','1280','--height','720')
+    if op=='place' and valid(k) and len(a)==1:
+        out=a[0]
+        if not re.fullmatch('[a-zA-Z0-9_-]+',out) or out not in [d['name'] for d in json.loads(gui('swaymsg','-rt','get_outputs',read=True)) if d['active']]:sys.exit('Sortie inactive')
+        if not auto:gui('/opt/atelier/host/view','all')
+        return gui('swaymsg','[con_mark="^ag-'+k+'$"] move container to output '+out)
+    if op=='status':return user('tailremote','status')
+    if op=='view' and (valid(k) or k=='all'):return gui('/opt/atelier/host/view',k)
+    if not valid(k):sys.exit('agentctl list | status | view all | start/stop/view/shell/attach/browser/exec NAME [args]')
+    n='atelier-'+k
+    if op=='start':
+        lock=open('/run/atelier.lock','w');fcntl.flock(lock,fcntl.LOCK_EX);return start(k)
+    if run('docker','inspect','-f','{{.Config.Labels.atelier}}',n,read=True)!=k:sys.exit('Session inconnue')
+    if op=='ssh':
+        if len(a)!=1:sys.exit('agentctl ssh NOM "ssh-ed25519 AAAA..."')
+        fields=a[0].split()
+        if len(fields)<2 or fields[0]!='ssh-ed25519' or not re.fullmatch('[A-Za-z0-9+/=]{60,150}',fields[1]):sys.exit('Clé publique Ed25519 attendue')
+        key=' '.join(fields[:2])+chr(10)
+        sp.run(['ssh-keygen','-lf','-'],input=key,text=True,check=True)
+        sp.run(['docker','exec','-i',n,'bash','-ec','umask 077; mkdir -p /root/.ssh; cat > /root/.ssh/atelier_key; atelier-ssh'],input=key,text=True,check=True)
+        ip=run('docker','inspect','-f','{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}',n,read=True)
+        print(f'Host atelier-{k}\n    HostName {ip}\n    HostKeyAlias atelier-{k}\n    User root\n    ProxyJump atelier-vps\n    IdentityFile ~/.ssh/atelier_agent\n    IdentitiesOnly yes\n    ForwardAgent no')
+        return
+    if op=='stop':
+        run('docker','stop','-t','8',n)
+        return user('systemctl','--user','stop',n+'.service',check=False)
+    if op=='code':return run('docker','exec',n,'tmux','new-window','-t','code','-n','codex','-c','/work','codex')
+    if op=='shell':return run('docker','exec','-it',n,'bash')
+    if op=='attach':return run('docker','exec','-it',n,'tmux','attach','-t','code')
+    if op=='browser':return run('docker','exec','-d',n,'browser',*a)
+    if op=='exec' and a:return run('docker','exec',n,*a)
+    sys.exit('Commande inconnue')
+if __name__=='__main__':sys.exit(main(*sys.argv[1:]))

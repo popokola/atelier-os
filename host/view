@@ -1,0 +1,17 @@
+#!/usr/bin/python3
+import sys,json,subprocess,re
+def tree():
+    return json.loads(subprocess.check_output(['swaymsg','-rt','get_tree']))
+def walk(n):
+    yield n
+    for c in n['nodes']+n.get('floating_nodes',[]): yield from walk(c)
+def cmd(s):
+    subprocess.run(['swaymsg',s],check=True,stdout=subprocess.DEVNULL)
+def names():
+    return sorted(m[3:] for n in walk(tree()) for m in n.get('marks',[]) if re.fullmatch('ag-[a-z][a-z0-9-]{0,20}',m))
+def view(k):
+    if k!='all' and k not in names(): raise SystemExit('Session inconnue')
+    for n in walk(tree()):
+        if n['type']=='con' and n.get('fullscreen_mode'):cmd('[con_id=%d] fullscreen disable'%n['id'])
+    if k!='all':cmd('[con_mark="^ag-'+k+'$"] focus, fullscreen enable')
+if __name__=='__main__':view(sys.argv[1])

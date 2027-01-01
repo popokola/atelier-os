@@ -1,0 +1,13 @@
+#!/bin/bash
+set -eu
+mkdir -p /run/sshd
+if [[ ! -s /etc/ssh/ssh_host_ed25519_key ]]; then
+ ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
+fi
+if [[ -s /root/.ssh/atelier_key ]]; then
+ /usr/sbin/sshd -t -f /etc/ssh/atelier.conf
+ if ! test -s /run/atelier.pid || ! kill -0 "$(cat /run/atelier.pid)" 2>/dev/null; then
+  /usr/sbin/sshd -f /etc/ssh/atelier.conf
+ fi
+ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+fi

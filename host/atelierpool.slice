@@ -1,0 +1,9 @@
+[Unit]
+Description=Budget collectif des conteneurs Atelier
+[Slice]
+CPUWeight=100
+CPUAccounting=yes
+MemoryAccounting=yes
+MemoryHigh=75%
+MemoryMax=80%
+MemorySwapMax=0

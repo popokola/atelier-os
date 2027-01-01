@@ -1,0 +1,52 @@
+#!/usr/bin/python3
+import os,sys,struct,socket,subprocess,time
+os.environ.setdefault('XDG_RUNTIME_DIR','/run/rootgui')
+def pack(*v):return struct.pack('='+len(v)*'I',*v)
+def string(s):
+    data=s.encode()+b'\0'
+    return pack(len(data))+data+b'\0'*(-len(data)%4)
+def send(s,obj,op,p=b''):
+    s.sendall(pack(obj,((len(p)+8)<<16)|op)+p)
+def read(s,n):
+    b=b''
+    while len(b)<n:
+        chunk=s.recv(n-len(b))
+        if not chunk:raise RuntimeError('Wayland déconnecté')
+        b+=chunk
+    return b
+def sync(s,num):
+    send(s,1,0,pack(num))
+    manager=None
+    while True:
+        obj,h=struct.unpack('=II',read(s,8))
+        data=read(s,(h>>16)-8)
+        if obj==1 and h&65535==0:raise RuntimeError(data)
+        if obj==num:return manager
+        if obj==2 and h&65535==0 and data[8:].split(b'\0')[0]==b'zwlr_virtual_pointer_manager_v1':
+            manager=struct.unpack_from('=I',data)[0]
+def pointer(x,y,click):
+    from PIL import Image
+    with subprocess.Popen(['grim','-t','ppm','-'],stdout=subprocess.PIPE) as p:
+        im=Image.open(p.stdout);w,h=im.size;im.load()
+    if not (0<=x<w and 0<=y<h):raise ValueError((x,y,w,h))
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(4);s.connect(os.environ['WAYLAND_DISPLAY'])
+        send(s,1,1,pack(2));manager=sync(s,3)
+        if manager is None:raise RuntimeError('virtual pointer indisponible')
+        send(s,2,0,pack(manager)+string('zwlr_virtual_pointer_manager_v1')+pack(1,4))
+        send(s,4,0,pack(0,5))
+        tick=lambda:int(time.monotonic()*1000)&0xffffffff
+        send(s,5,1,pack(tick(),x,y,w,h));send(s,5,4);sync(s,6)
+        if click:
+            for state in [1,0]:
+                send(s,5,2,pack(tick(),272,state));send(s,5,4)
+                sync(s,8-state);time.sleep(.035)
+def main(op,*args):
+    if op=='shot':os.execvp('grim',['grim','-c',*args])
+    if op=='type':os.execvp('wtype',['wtype','--',args[0]])
+    if op=='key':
+        *mods,key=args[0].split('+')
+        os.execvp('wtype',['wtype']+sum((['-M',m] for m in mods),[])+['-k',key])
+    if op in ('click','move'):return pointer(int(args[0]),int(args[1]),op=='click')
+    raise SystemExit('desk shot FILE | move X Y | click X Y | type TEXT | key ctrl+l')
+if __name__=='__main__':main(*sys.argv[1:])

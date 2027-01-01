@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+import sys,json,base64,subprocess
+spec={'shot':{},'click':{'x':'integer','y':'integer'},'move':{'x':'integer','y':'integer'},'type':{'text':'string'},'key':{'key':'string'}}
+desc=['Capture this desktop in PNG. Coordinates start at top left.','Left click at pixel coordinates.','Move pointer to pixel coordinates.','Type literal text.','Send a key e.g. Return or ctrl+l.']
+tools=[dict(name=k,description=d,inputSchema=dict(type='object',properties={a:dict(type=t) for a,t in fields.items()},required=list(fields),additionalProperties=False)) for (k,fields),d in zip(spec.items(),desc)]
+def request(q):
+    m=q.get('method')
+    if m=='initialize':
+        v=q['params']['protocolVersion']
+        return dict(protocolVersion=v if v in ['2024-11-05','2025-03-26','2025-06-18','2025-11-25'] else '2025-06-18',capabilities={'tools':{}},serverInfo={'name':'atelier','version':'0.1.0'})
+    if m=='ping':return {}
+    if m=='tools/list':return {'tools':tools}
+    if m!='tools/call':raise KeyError(m)
+    try:
+        p=q['params'];k=p['name'];args=p.get('arguments',{})
+        if k not in spec or set(args)!=set(spec[k]):raise ValueError('arguments')
+        cmd=['desk',k]+[str(args[a]) for a in spec[k]]
+        if k=='shot':cmd.append('-')
+        out=subprocess.run(cmd,capture_output=True,timeout=12)
+        if out.returncode:raise ValueError(out.stderr.decode(errors='replace')[-600:])
+        item=dict(type='image',mimeType='image/png',data=base64.b64encode(out.stdout).decode()) if k=='shot' else dict(type='text',text='OK')
+        return dict(content=[item])
+    except Exception as e:return dict(isError=True,content=[dict(type='text',text=str(e))])
+for line in sys.stdin:
+    try:q=json.loads(line)
+    except ValueError:continue
+    if not isinstance(q,dict) or 'id' not in q:continue
+    reply={'jsonrpc':'2.0','id':q['id']}
+    try:reply['result']=request(q)
+    except Exception:reply['error']={'code':-32601,'message':'Unsupported method or parameters'}
+    print(json.dumps(reply),flush=True)

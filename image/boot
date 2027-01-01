@@ -1,0 +1,8 @@
+#!/bin/bash
+set -eu
+mkdir -p -m700 /run/rootgui
+export XDG_RUNTIME_DIR=/run/rootgui
+atelier-ssh
+tmux new-session -d -s code -c /work || tmux has-session -t code
+if [[ $SPACE != auto-* && ! -e /work/AGENTS.md ]]; then cp /AGENTS.md /work/AGENTS.md; fi
+exec foot -T "Code · $SPACE" tmux attach -t code

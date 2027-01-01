@@ -1,0 +1,28 @@
+#!/usr/bin/python3
+import sys,socket,json,os
+def call(session,op,args,cwd,out):
+    with socket.socket(socket.AF_UNIX) as s:
+        s.connect('/run/atelier-pool/api')
+        s.sendall(json.dumps(dict(session=session,op=op,args=args,cwd=cwd)).encode()+b'\n')
+        f=s.makefile('rb')
+        while True:
+            size=f.read(4)
+            if len(size)!=4:raise RuntimeError('broker déconnecté')
+            n=int.from_bytes(size,'big')
+            if not n:return f.read(1)[0]
+            out(f.read(n))
+if sys.argv[1:]==['hook']:
+    q=json.load(sys.stdin);sid=q['session_id'];event=q['hook_event_name']
+    buf=bytearray()
+    try:
+        code=call(sid,'begin' if event=='UserPromptSubmit' else 'end',[],q.get('cwd','/work'),buf.extend)
+    except Exception as e:print(e,file=sys.stderr);sys.exit(2)
+    if code:print(buf.decode(),file=sys.stderr);sys.exit(2)
+    if event=='UserPromptSubmit':
+        context=f"""Your desktop is {buf.decode().strip()}. Use atelier run bash -lc 'command' for shell work, builds, package installation and tests as container root. Use atelier browser URL, atelier desk shot - > /tmp/{buf.decode().strip()}.png then inspect it, atelier desk click X Y, atelier desk type TEXT, atelier desk key Return. Work in /work. Ordinary commands outside atelier run execute in the shared hub. Do not install there. Use relative paths within the project."""
+        print(json.dumps({'hookSpecificOutput':{'hookEventName':event,'additionalContext':context}}))
+    else:print('{}')
+else:
+    sid=os.environ.get('CODEX_THREAD_ID')
+    if not sid or len(sys.argv)<2:sys.exit('CODEX_THREAD_ID requis : atelier run|browser|desk|pin|unpin|wake ...')
+    sys.exit(call(sid,sys.argv[1],sys.argv[2:],os.getcwd(),lambda b:(sys.stdout.buffer.write(b),sys.stdout.buffer.flush())))

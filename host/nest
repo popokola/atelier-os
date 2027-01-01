@@ -1,0 +1,8 @@
+#!/bin/bash
+set -eu
+export WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+export XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR/atelier-$1"
+mkdir -p -m700 "$XDG_RUNTIME_DIR"
+unset SWAYSOCK DISPLAY
+export WLR_BACKENDS=wayland WLR_RENDERER=pixman WLR_WL_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1
+exec sway -c /opt/atelier/host/child.conf

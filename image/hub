@@ -1,0 +1,13 @@
+#!/bin/bash
+set -eu
+mkdir -p -m700 /run/rootgui /root/.codex
+if [ ! -e /root/.codex/hooks.json ]; then
+ python3 - <<'PY'
+import json
+hooks={k:[{'hooks':[{'type':'command','command':'/usr/local/bin/atelier hook','timeout':100}]}] for k in ('UserPromptSubmit','Stop','Interrupt','SessionEnd')}
+with open('/root/.codex/hooks.json','w') as f:json.dump({'hooks':hooks},f)
+PY
+fi
+codex mcp remove atelier >/dev/null 2>&1 || true
+atelier-ssh
+exec sleep infinity
