@@ -108,8 +108,8 @@ def action(op, arg=None):
                 restore(node)
         cmd('workspace number 1; layout splith')
         for node in nodes:
-            if op == 'overview' and agent(node) and node['workspace'] != '1' and node['workspace'] != ZOOM:
-                target(node, 'move container to workspace current, floating disable')
+            if agent(node) and node['workspace'] not in ('1', ZOOM):
+                target(node, 'move container to workspace number 1, floating disable')
             elif node['floating'] and node.get('visible'):
                 target(node, 'floating disable')
         return

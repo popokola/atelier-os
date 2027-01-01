@@ -39,7 +39,7 @@ sudo bash smoke-pool.sh
 sudo bash smoke-video.sh beta
 ```
 
-Le test vidéo lit un clip WebM muet généré par Firefox dans le bureau. Il rapporte les images décodées et la capacité H.264 annoncée. Il permet de tester la lecture dans Firefox indépendamment de YouTube et de l’encodage réseau. Sur une page YouTube, remonter jusqu’au lecteur et relever le message ou les statistiques du lecteur. Sur un VPS américain, la latence Mac–VPS reste sensible. Comparer les images perdues du lecteur à la latence, au débit et aux pertes de TailRemote. Le test muet ne couvre pas l’acheminement du son d’un conteneur à TailRemote.
+Le test vidéo lit deux mires muettes embarquées, AV1/WebM et H.264/MP4. Il rapporte pour chacune le nombre d’images décodées, les images perdues ou une erreur du lecteur. Exécuter le test dans le bureau qui pose problème et garder son onglet au premier plan. Si les deux mires s’affichent, relever le message exact du lecteur TikTok ou YouTube, puis comparer avec une capture du bureau. Si le test décode des images mais que la mire reste invisible dans TailRemote, la capture et le flux distant doivent être examinés. Le test muet ne couvre pas l’acheminement du son.
 
 ## 1. Installation initiale
 

@@ -1,5 +1,10 @@
 # Historique
 
+## V4, première itération
+
+- Libellés visibles dans le panneau, titres de fenêtres simplifiés et mosaïque qui réaffiche les bureaux agents masqués.
+- Test de décodage Firefox sur des clips AV1/WebM et H.264/MP4 embarqués.
+
 ## V4
 
 - Panneau GTK/Wayland, actions à la souris, titres lisibles et aperçus directs avec Sway.

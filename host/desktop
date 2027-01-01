@@ -57,8 +57,8 @@ def layer_window(name, monitor=None):
     return win
 
 
-def button(icon, hint, callback, text=None):
-    widget = Gtk.Button(label=text) if text else Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.MENU)
+def button(text, hint, callback):
+    widget = Gtk.Button(label=text)
     widget.set_tooltip_text(hint)
     widget.connect('clicked', lambda *_: callback())
     return widget
@@ -83,19 +83,18 @@ class Desktop:
         logo = Gtk.Label(label='Atelier OS')
         logo.get_style_context().add_class('logo')
         row.pack_start(logo, False, False, 0)
-        for icon, hint, action in (
-            ('view-grid-symbolic', 'Vue d’ensemble', lambda: self.wm('overview')),
-            ('utilities-terminal-symbolic', 'Nouveau terminal Ubuntu', self.terminal),
-            ('list-add-symbolic', 'Nouveau bureau agent', self.create),
-            ('view-restore-symbolic', 'Retour à la mosaïque', lambda: self.wm('all')),
+        for text, hint, action in (
+            ('Mosaïque', 'Afficher tous les bureaux côte à côte', lambda: self.wm('all')),
+            ('Terminal', 'Ouvrir un terminal Ubuntu', self.terminal),
+            ('+ Bureau', 'Créer un nouveau bureau agent', self.create),
         ):
-            row.pack_start(button(icon, hint, action), False, False, 0)
+            row.pack_start(button(text, hint, action), False, False, 0)
         self.agents = Gtk.Box(spacing=4, halign=Gtk.Align.CENTER)
         row.pack_start(self.agents, True, True, 0)
         self.stats = Gtk.Label(label='Ressources en attente')
         self.stats.set_ellipsize(Pango.EllipsizeMode.END)
         row.pack_start(self.stats, False, False, 0)
-        self.settings = button('emblem-system-symbolic', 'Paramètres et fenêtres', self.show_settings)
+        self.settings = button('Réglages', 'Paramètres et fenêtres', self.show_settings)
         row.pack_start(self.settings, False, False, 0)
         self.panel.show_all()
         threading.Thread(target=self.events, daemon=True).start()
@@ -309,7 +308,7 @@ class Desktop:
             for row in list(labels.values())[:5]:
                 status, key = row['status'], row['key']
                 name = row['name']
-                widget = button(None, name, lambda: None, '● ' + name[:12])
+                widget = Gtk.Button(label='● ' + name[:12], tooltip_text=name)
                 widget.connect('clicked', self.select_agent, key)
                 if key == focused:
                     widget.get_style_context().add_class('active')
@@ -317,7 +316,7 @@ class Desktop:
                     f"<span foreground='{COLORS.get(status, '#aab4bc')}'>●</span> " + GLib.markup_escape_text(name[:12]))
                 widget.connect('button-press-event', self.agent_right_click, key)
                 self.agents.pack_start(widget, False, False, 0)
-            directory = button('system-run-symbolic', 'Tous les agents', self.directory)
+            directory = button('Agents', 'Liste complète des bureaux', self.directory)
             self.agents.pack_start(directory, False, False, 0)
             self.directory_button = directory
             self.agents.show_all()
@@ -325,7 +324,7 @@ class Desktop:
             key = WM['agent'](node)
             if key and key in labels:
                 row = labels[key]
-                name = f"◇ {row['name'][:24]}  ·  {STATUS.get(row['status'], row['status'])}  ·  {row.get('cpu','—')} / {row.get('ram','—')}"
+                name = f"{row['name']}  ·  {STATUS.get(row['status'], row['status'])}"
                 titles[node['id']] = name
                 if self.titles.get(node['id']) != name:
                     WM['target'](node, 'title_format ' + WM['quote'](name))
@@ -386,23 +385,21 @@ class Desktop:
                 Layer.set_anchor(win, Layer.Edge.LEFT, True)
                 row = Gtk.Box()
                 win.add(row)
-                menu = Gtk.Button.new_from_icon_name('open-menu-symbolic', Gtk.IconSize.MENU)
+                menu = Gtk.Button(label='⋮', tooltip_text='Actions de cette fenêtre')
                 handle = Gtk.EventBox()
-                handle.add(Gtk.Image.new_from_icon_name(
-                    'computer-symbolic' if WM['agent'](node) else 'utilities-terminal-symbolic',
-                    Gtk.IconSize.MENU))
+                handle.add(Gtk.Label(label='◇' if WM['agent'](node) else '▸'))
                 handle.set_size_request(22, -1)
                 handle.set_tooltip_text('Double-cliquer pour maximiser ou restaurer')
                 handle.connect('button-press-event', self.title_press, identifier)
                 row.pack_start(handle, False, False, 0)
                 menu.connect('clicked', self.open_title, identifier)
                 row.pack_start(menu, False, False, 0)
-                for icon, caption, op in (
-                    ('window-minimize-symbolic', 'Réduire', 'hide'),
-                    ('window-maximize-symbolic', 'Maximiser / restaurer', 'toggle'),
-                    ('window-close-symbolic', 'Masquer le bureau' if WM['agent'](node) else 'Fermer', 'close'),
+                for text, caption, op in (
+                    ('−', 'Réduire', 'hide'),
+                    ('□', 'Maximiser / restaurer', 'toggle'),
+                    ('×', 'Masquer le bureau' if WM['agent'](node) else 'Fermer', 'close'),
                 ):
-                    row.pack_start(button(icon, caption, lambda op=op, key=str(identifier): self.wm(op, key)), False, False, 0)
+                    row.pack_start(button(text, caption, lambda op=op, key=str(identifier): self.wm(op, key)), False, False, 0)
                 self.decorations[identifier] = win
             Layer.set_monitor(win, monitor)
             Layer.set_margin(win, Layer.Edge.LEFT, x)

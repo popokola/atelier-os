@@ -41,6 +41,10 @@ with patch.dict(wm['action'].__globals__, tree=lambda: root, cmd=commands.append
     wm['action']('show', 'hidden')
     assert commands == ['[con_id=12] move container to workspace current, floating disable', '[con_id=12] focus']
     commands.clear()
+    wm['action']('all')
+    assert commands == ['workspace number 1; layout splith',
+                        '[con_id=12] move container to workspace number 1, floating disable']
+    commands.clear()
     wm['action']('zoom', 'auto-000000000000000a')
     assert 'move container to workspace Atelier-max' in commands[0]
     assert commands[-1] == '[con_id=10] focus'

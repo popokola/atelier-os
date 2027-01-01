@@ -1,72 +1,37 @@
 #!/bin/bash
-# Diagnose playback locally within a running agent without fetching media.
+# Diagnose real playback in the selected Firefox without contacting a video site.
 set -euo pipefail
-[[ $EUID = 0 && $# = 1 ]]
+cd "$(dirname "$0")"
+[[ $EUID = 0 && $# = 1 ]] || { echo 'Usage : sudo bash smoke-video.sh NOM_AGENT' >&2; exit 2; }
 key=$1
-page=$(agentctl exec "$key" mktemp --suffix=.html /tmp/atelier-video.XXXXXXXX)
-html='<!doctype html><meta charset="utf-8"><title>Atelier video pending</title>
-<h1>Test vidéo Atelier</h1><video muted controls width="320"></video><pre></pre>
-<script>
-(async () => {
-    const video = document.querySelector("video");
-    const canvas = document.createElement("canvas");
-    canvas.width = 160;
-    canvas.height = 90;
-    const context = canvas.getContext("2d");
-    const stream = canvas.captureStream(10);
-    const recorder = new MediaRecorder(stream, {mimeType:"video/webm"});
-    const chunks = [];
-    recorder.ondataavailable = event => chunks.push(event.data);
-    const recorded = new Promise((resolve, reject) => {
-        recorder.onstop = resolve;
-        recorder.onerror = reject;
-    });
-    recorder.start();
-    for (let frame = 0; frame < 16; frame++) {
-        context.fillStyle = frame % 2 ? "#213733" : "#1c2126";
-        context.fillRect(0, 0, 160, 90);
-        context.fillStyle = "#70dfbb";
-        context.fillRect(frame * 8, 35, 20, 20);
-        await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    recorder.stop();
-    await recorded;
-    stream.getTracks().forEach(track => track.stop());
-    const played = new Promise(resolve => {
-        video.addEventListener("ended", resolve, {once:true});
-    });
-    video.src = URL.createObjectURL(new Blob(chunks, {type:"video/webm"}));
-    await video.play();
-    await played;
-    const quality = video.getVideoPlaybackQuality();
-    if (!quality.totalVideoFrames || !video.currentTime) throw Error("Aucune image décodée");
-    const h264 = video.canPlayType("video/mp4; codecs=avc1.42E01E") || "indisponible";
-    const report = "WebM OK " + quality.totalVideoFrames + " images, " +
-        quality.droppedVideoFrames + " perdues, H264 " + h264;
-    document.querySelector("pre").textContent = report;
-    document.title = "Atelier video " + report;
-})().catch(error => {
-    document.title = "Atelier video ERROR " + error;
-    document.querySelector("pre").textContent = String(error);
-});
-</script>'
-agentctl exec "$key" bash -c 'printf "%s" "$2" > "$1"; chmod 644 "$1"' video "$page" "$html"
-agentctl browser "$key" "file://$page"
-for attempt in {1..25}; do
+directory=$(agentctl exec "$key" mktemp -d /tmp/atelier-video.XXXXXXXX)
+run_id=${directory##*.}
+agentctl exec "$key" chmod 755 "$directory"
+for file in atelier-av1.webm atelier-h264.mp4; do
+    data=$(base64 -w0 "test-media/$file")
+    agentctl exec "$key" bash -ec 'printf "%s" "$2" | base64 -d > "$1"; chmod 644 "$1"' video "$directory/$file" "$data"
+done
+html=$(sed "s/__RUN__/$run_id/g" test-media/playback.html)
+agentctl exec "$key" bash -ec 'printf "%s" "$2" > "$1"; chmod 644 "$1"' video "$directory/index.html" "$html"
+agentctl browser "$key" "file://$directory/index.html"
+for attempt in {1..28}; do
     title=$(agentctl windows "$key" | python3 -c '
 import sys, json
 def walk(node):
     yield node
     for child in node.get("nodes", []) + node.get("floating_nodes", []):
         yield from walk(child)
-print(next((n["name"] for n in walk(json.load(sys.stdin))
-            if (n.get("name") or "").startswith("Atelier video ") and
-            "pending" not in n["name"]), ""))
-')
-    [[ $title != *'ERROR'* ]] || { echo "$title" >&2; exit 1; }
-    if [[ -n $title ]]; then echo "$title"; exit; fi
+prefix = "Atelier video " + sys.argv[1] + " "
+print(next((n["name"].removeprefix(prefix) for n in walk(json.load(sys.stdin))
+            if (n.get("name") or "").startswith(prefix) and "pending" not in n["name"]), ""))
+' "$run_id")
+    if [[ -n $title ]]; then
+        printf '%s\n' "$title"
+        [[ $title == *'AV1 OK'* && $title == *'H264 OK'* ]]
+        exit
+    fi
     sleep 1
 done
 agentctl doctor "$key" || true
-echo 'La lecture locale n’a pas abouti dans le délai.' >&2
+echo 'La lecture locale n’a pas abouti dans le délai. Vérifier que l’onglet de test est actif.' >&2
 exit 1
