@@ -1,5 +1,9 @@
 # Historique
 
+## V4, panneau et menus
+
+- Fond anthracite #212121 et menus déroulants positionnés sous les commandes du panneau.
+
 ## V4, audio par bureau
 
 - Relais audio optionnel vers PipeWire avec tests du trajet hôte et du trajet depuis un conteneur.

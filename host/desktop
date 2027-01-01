@@ -22,14 +22,19 @@ STATUS = {'running': 'En cours', 'paused': 'Suspendu', 'exited': 'Arrêté',
 COLORS = {'running': '#70dfbb', 'paused': '#f5cb78'}
 
 CSS = b"""
-window.panel { background: #181e22; color: #e6edf0; }
+window.panel, window.decoration, .decoration button { background: #212121; color: #eeeeee; }
 .panel box { padding: 3px 6px; }
-.panel button { background: #222b30; border: 1px solid #354248;
-                border-radius: 6px; color: #e6edf0; padding: 2px 6px; min-height: 23px; }
+.panel button { background: #2b2b2b; border: 1px solid #494949;
+                border-radius: 6px; color: #eeeeee; padding: 2px 6px; min-height: 23px; }
 .panel button:hover, .panel button.active { background: #274c43; border-color: #57aa92; }
-window.decoration, .decoration button { background: #282d32; color: #e6edf0; }
 .decoration button { border: 0; border-radius: 0; padding: 0; min-height: 0; min-width: 24px; }
 .decoration button:hover { background: #3e7668; }
+window.menu-layer, .menu-backdrop { background: transparent; }
+.menu-card { background: #212121; color: #eeeeee; border: 1px solid #494949; border-radius: 8px; }
+.menu-card scrolledwindow, .menu-card viewport { background: #212121; }
+.menu-card button { background: #212121; color: #eeeeee; border: 0; border-radius: 4px; padding: 3px 7px; }
+.menu-card button:hover, .menu-card button:focus { background: #353535; }
+.menu-card button:disabled { color: #b0b0b0; }
 .logo { color: #70dfbb; font-weight: bold; }
 """
 
@@ -74,7 +79,9 @@ class Desktop:
         self.pending = False
         self.future = None
         self.menu = None
-        self.panel = layer_window('panel')
+        display = Gdk.Display.get_default()
+        monitor = display.get_primary_monitor() or display.get_monitor(0)
+        self.panel = layer_window('panel', monitor)
         for edge in (Layer.Edge.TOP, Layer.Edge.LEFT, Layer.Edge.RIGHT):
             Layer.set_anchor(self.panel, edge, True)
         Layer.auto_exclusive_zone_enable(self.panel)
@@ -219,13 +226,58 @@ class Desktop:
     def popup(self, anchor, actions):
         if self.menu:
             self.menu.destroy()
-        menu = Gtk.Popover.new(anchor)
-        menu.set_position(Gtk.PositionType.BOTTOM)
+        parent = anchor.get_toplevel()
+        monitor = Layer.get_monitor(parent)
+        geo = monitor.get_geometry()
+        translated = anchor.translate_coordinates(parent, 0, 0)
+        anchor_x, anchor_y = translated if translated else (0, 0)
+        anchor_x += Layer.get_margin(parent, Layer.Edge.LEFT)
+        anchor_y += Layer.get_margin(parent, Layer.Edge.TOP)
+        anchor_bottom = anchor_y + anchor.get_allocated_height()
+        width = min(320, geo.width - 16)
+        left = max(8, min(anchor_x, geo.width - width - 8))
+        # Near the bottom edge, place the menu below the main panel instead.
+        top = anchor_bottom + 5 if geo.height - anchor_bottom >= 180 else self.panel.get_allocated_height() + 5
+        height = min(560, geo.height - top - 8)
+
+        menu = layer_window('menu-layer', monitor)
+        menu.set_app_paintable(True)
+        visual = menu.get_screen().get_rgba_visual()
+        if visual:
+            menu.set_visual(visual)
+        for edge in (Layer.Edge.TOP, Layer.Edge.BOTTOM, Layer.Edge.LEFT, Layer.Edge.RIGHT):
+            Layer.set_anchor(menu, edge, True)
+        Layer.set_exclusive_zone(menu, -1)
+        Layer.set_keyboard_mode(menu, Layer.KeyboardMode.EXCLUSIVE)
+        menu.connect('key-press-event', self.menu_key)
+        overlay = Gtk.Overlay()
+        menu.add(overlay)
+        backdrop = Gtk.EventBox()
+        backdrop.get_style_context().add_class('menu-backdrop')
+        backdrop.connect('button-press-event', lambda *_: menu.destroy() or True)
+        overlay.add(backdrop)
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, halign=Gtk.Align.START,
+                       valign=Gtk.Align.START, margin_start=left, margin_top=top)
+        card.get_style_context().add_class('menu-card')
+        card.set_size_request(width, -1)
+        overlay.add_overlay(card)
+        close = Gtk.Button(label='Fermer', halign=Gtk.Align.END, margin=4)
+        close.connect('clicked', lambda *_: menu.destroy())
+        card.pack_start(close, False, False, 0)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                    vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+                                    propagate_natural_height=True,
+                                    max_content_height=max(32, height - 42))
+        card.pack_start(scroll, True, True, 0)
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin=6)
-        menu.add(body)
+        scroll.add(body)
         for title, action in actions:
             item = Gtk.Button(label=title, relief=Gtk.ReliefStyle.NONE)
-            item.get_child().set_xalign(0)
+            label = item.get_child()
+            label.set_xalign(0)
+            label.set_ellipsize(Pango.EllipsizeMode.END)
+            item.set_tooltip_text(title)
             item.set_sensitive(action is not None)
             if action:
                 item.connect('clicked', self.menu_action, action)
@@ -233,7 +285,13 @@ class Desktop:
         menu.connect('destroy', self.clear_menu)
         self.menu = menu
         menu.show_all()
-        menu.popup()
+        close.grab_focus()
+
+    def menu_key(self, menu, event):
+        if event.keyval == Gdk.KEY_Escape:
+            menu.destroy()
+            return True
+        return False
 
     def menu_action(self, _, action):
         self.menu.destroy()
