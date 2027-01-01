@@ -52,10 +52,15 @@ case $op in
         systemd-run --collect --unit="$unit" --property=Type=exec /bin/bash -o pipefail -c '
             docker exec -u browser -e HOME=/home/browser -e XDG_RUNTIME_DIR=/run/browser \
                 -e PULSE_SERVER=unix:/run/browser/pulse/native "$1" \
-                parec --device=atelier_output.monitor --raw --rate=48000 --channels=2 --format=s16le --latency-msec=45 |
+                parec --device=atelier_output.monitor --file-format=au --rate=48000 --channels=2 --latency-msec=45 |
                 runuser -u atelier -- env XDG_RUNTIME_DIR="$2" \
-                    pw-play --raw --rate=48000 --channels=2 --format=s16 --media-name="$3" -
-        ' atelier-audio "$container" "/run/user/$uid" "Atelier $key"
+                    pw-play -
+        ' atelier-audio "$container" "/run/user/$uid"
+        sleep 1
+        if ! systemctl is-active --quiet "$unit"; then
+            journalctl -u "$unit" -n 25 --no-pager >&2
+            exit 1
+        fi
         echo 'Relais démarré. Quitter et rouvrir Firefox si son processus était déjà actif.'
         ;;
     status)
