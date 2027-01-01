@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<title>Atelier audio — prêt</title>
+<style>
+    body { background: #212121; color: #eee; font: 18px system-ui; margin: 24px; }
+    button { font: inherit; padding: 8px 14px; }
+    audio { display: block; margin-top: 16px; max-width: 100%; }
+</style>
+<h1>Test du son Firefox</h1>
+<p>Cliquer sur le bouton pour lire un bip de quatre secondes.</p>
+<button type="button">Jouer le bip</button>
+<audio controls preload="auto" src="bip.wav"></audio>
+<p role="status">Prêt.</p>
+<script>
+const audio = document.querySelector("audio");
+const status = document.querySelector("[role=status]");
+function report(message) {
+    status.textContent = message;
+    document.title = "Atelier audio — " + message;
+}
+document.querySelector("button").onclick = async () => {
+    try {
+        audio.currentTime = 0;
+        await audio.play();
+    } catch (error) {
+        report("Erreur de lecture : " + error.name + " " + error.message);
+    }
+};
+audio.onplaying = () => report("Lecture en cours");
+audio.onended = () => report("Lecture terminée : " + audio.currentTime.toFixed(1) + " s");
+audio.onerror = () => report("Erreur média : " + audio.error.code + " " + audio.error.message);
+</script>
+</html>

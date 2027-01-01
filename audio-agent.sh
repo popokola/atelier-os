@@ -94,8 +94,10 @@ case $op in
         tone 4 | docker exec -i "$container" bash -ec '
             chmod 755 "$1"; cat > "$1/bip.wav"; chmod 644 "$1/bip.wav"
         ' audio-test "$directory"
-        docker exec -d "$container" bash -c "$(cat "$script_dir/image/browser")" browser "file://$directory/bip.wav"
-        echo 'Dans Firefox, cliquer sur Lecture dans l’onglet bip.wav.'
+        docker exec -i "$container" bash -ec 'cat > "$1/index.html"; chmod 644 "$1/index.html"' \
+            audio-test "$directory" < "$script_dir/test-media/audio.html"
+        docker exec -d "$container" bash -c "$(cat "$script_dir/image/browser")" browser "file://$directory/index.html"
+        echo 'Dans Firefox, cliquer sur Jouer le bip dans la page Test du son Firefox.'
         ;;
     *) echo 'Action inconnue' >&2; exit 2 ;;
 esac
